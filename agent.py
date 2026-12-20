@@ -294,84 +294,167 @@ def run_once():
 # raw string জরুরি: না হলে JS-এর '\n' আসল newline হয়ে পুরা <script> syntax error-এ মরে
 HOME_HTML = r"""<!DOCTYPE html>
 <html lang="bn"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>SHA ALI Agent</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#02070d">
+<title>SHA ALI</title>
 <style>
-body{font-family:sans-serif;margin:0;background:#0f172a;color:#e2e8f0}
-main{max-width:820px;margin:0 auto;padding:20px 14px 40px}
-h1{margin:0 0 4px}.sub{color:#94a3b8;margin:0 0 16px}
-section{background:#111c33;border:1px solid #1e293b;border-radius:14px;padding:14px;margin:14px 0}
-h2{margin:0 0 10px;font-size:18px}
-#log{display:flex;flex-direction:column;gap:10px;min-height:220px;max-height:420px;overflow:auto}
-.msg{padding:10px 14px;border-radius:12px;white-space:pre-wrap;word-break:break-word;max-width:85%}
-.me{align-self:flex-end;background:#2563eb;color:#fff}.bot{align-self:flex-start;background:#1e293b}
+*{box-sizing:border-box}
+:root{--bg:#02070d;--panel:rgba(6,24,38,.72);--line:rgba(56,189,248,.35);--cyan:#38bdf8;--cyan2:#67e8f9;--txt:#e0f2fe;--mut:rgba(125,211,252,.65);--green:#34d399}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:hidden}
+body{background:radial-gradient(900px 600px at 50% -10%,rgba(14,116,233,.28),transparent 60%),radial-gradient(700px 500px at 90% 110%,rgba(8,145,178,.18),transparent 60%),var(--bg);min-height:100dvh}
+body::before{content:"";position:fixed;inset:0;pointer-events:none;opacity:.35;background:repeating-linear-gradient(0deg,transparent 0 39px,rgba(56,189,248,.06) 39px 40px),repeating-linear-gradient(90deg,transparent 0 39px,rgba(56,189,248,.06) 39px 40px)}
+header{position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line)}
+.brand{font-size:clamp(22px,4vw,34px);font-weight:800;letter-spacing:.35em;color:var(--cyan2);text-shadow:0 0 18px rgba(56,189,248,.8)}
+.brand small{display:block;font-size:11px;letter-spacing:.28em;color:var(--mut);font-weight:600;margin-top:2px}
+.clock{text-align:right;font-variant-numeric:tabular-nums;color:var(--cyan2)}
+.clock b{font-size:clamp(18px,3vw,26px);display:block}
+.clock span{font-size:11px;letter-spacing:.15em;color:var(--mut)}
+.layout{position:relative;display:grid;grid-template-columns:280px minmax(0,1fr) 320px;gap:14px;padding:14px;max-width:1500px;margin:0 auto;align-items:start}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px;box-shadow:0 0 24px rgba(14,116,233,.15) inset,0 8px 30px rgba(0,0,0,.35)}
+.panel h2{margin:0 0 12px;font-size:12px;letter-spacing:.28em;color:var(--cyan2);text-transform:uppercase}
+.headline{padding:10px 0;border-bottom:1px dashed rgba(56,189,248,.22);font-size:14px;line-height:1.55}
+.headline:last-child{border-bottom:0}.headline b{color:#fff}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 10px var(--green);margin-right:7px;animation:pulse 1.8s infinite}
+@keyframes pulse{50%{opacity:.35}}
+.tools{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.tool{border:1px solid rgba(56,189,248,.25);border-radius:12px;padding:10px;font-size:13px;background:rgba(2,12,22,.55)}
+.tool b{display:block;color:#fff;margin-bottom:3px}.tool span{color:var(--mut);font-size:12px;line-height:1.45}
+.center{text-align:center}
+.orbWrap{position:relative;width:min(340px,78vw);aspect-ratio:1;margin:6px auto 4px}
+.ring{position:absolute;inset:0;border-radius:50%;border:1px solid rgba(103,232,249,.55);animation:spin 26s linear infinite;will-change:transform}
+.ring::before,.ring::after{content:"";position:absolute;border-radius:50%;border:1px dashed rgba(56,189,248,.5)}
+.ring::before{inset:7%}.ring::after{inset:16%;border-style:solid;border-color:rgba(56,189,248,.22)}
+.ring2{inset:4.5%;border-color:transparent;border-top-color:var(--cyan2);border-bottom-color:rgba(56,189,248,.7);animation:spinRev 14s linear infinite}
+.ring3{inset:11%;border-color:transparent;border-left-color:var(--cyan);border-right-color:rgba(103,232,249,.8);animation:spin 9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}@keyframes spinRev{to{transform:rotate(-360deg)}}
+.orb{position:absolute;inset:24%;border-radius:50%;background:radial-gradient(circle at 38% 32%,#ecfeff 0,#67e8f9 18%,#0ea5e9 45%,#075985 72%,#082f49 100%);box-shadow:0 0 55px rgba(56,189,248,.85),0 0 130px rgba(14,165,233,.5),inset 0 0 45px rgba(255,255,255,.35);animation:breathe 3.6s ease-in-out infinite;will-change:transform,filter}
+@keyframes breathe{50%{transform:scale(1.055);filter:brightness(1.18)}}
+body[data-state="listening"] .orb{animation-duration:1.1s;box-shadow:0 0 70px rgba(52,211,153,.9),0 0 150px rgba(16,185,129,.5)}
+body[data-state="thinking"] .ring{animation-duration:5s}
+body[data-state="thinking"] .orb{animation-duration:.8s;filter:saturate(1.5)}
+body[data-state="speaking"] .orb{animation-duration:.55s}
+.state{font-size:12px;letter-spacing:.34em;color:var(--cyan2);text-transform:uppercase;margin:8px 0 2px}
+.status{color:var(--mut);font-size:14px;min-height:22px;margin:4px 0 12px}
+.controls{display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin:10px 0 4px}
+button{appearance:none;border:1px solid var(--line);background:rgba(8,47,73,.85);color:var(--txt);padding:12px 18px;border-radius:999px;font-size:15px;cursor:pointer;transition:transform .15s,box-shadow .15s;min-height:48px}
+button:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 0 18px rgba(56,189,248,.45)}
+button:active:not(:disabled){transform:scale(.98)}
+button.primary{background:linear-gradient(135deg,#0284c7,#0891b2);color:#fff;font-weight:700}
+button.red{background:rgba(127,29,29,.85);border-color:rgba(248,113,113,.6)}
+button:disabled{opacity:.42;cursor:not-allowed}
+#log{display:flex;flex-direction:column;gap:9px;min-height:190px;max-height:380px;overflow:auto;text-align:left;padding:4px 2px;scroll-behavior:smooth}
+.msg{padding:10px 14px;border-radius:14px;white-space:pre-wrap;word-break:break-word;max-width:88%;line-height:1.6;font-size:15px}
+.me{align-self:flex-end;background:linear-gradient(135deg,#0369a1,#0e7490);color:#fff;border-bottom-right-radius:4px}
+.bot{align-self:flex-start;background:rgba(8,47,73,.75);border:1px solid rgba(56,189,248,.28);border-bottom-left-radius:4px}
 form,.row{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
-input[type=text]{flex:1;min-width:180px;padding:12px;border-radius:10px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-size:16px}
-button{padding:12px 18px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-size:16px;cursor:pointer}
-button.red{background:#dc2626}button.grey{background:#334155}button:disabled{opacity:.5}
-#activity{background:#020617;border-radius:10px;padding:10px;height:200px;overflow:auto;font-size:14px;line-height:1.7}
-video{width:100%;max-height:320px;background:#000;border-radius:10px}
-#preview{max-width:100%;max-height:260px;border-radius:10px;display:none;margin-top:10px}
-.tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
-.tool{background:#1e293b;border-radius:10px;padding:12px}
-.note{color:#94a3b8;font-size:14px}
-</style></head><body><main>
-<h1>SHA ALI Agent</h1>
-<p class="sub">চোখ 👁️ কান 👂 মুখ 👄 হাত ✋ পা 🦶 — ৩ মস্তিষ্ক: Gemini + Groq + OpenRouter</p>
-<section><h2>📞 কল সেকশন (কান + মুখ)</h2>
-<div class="row"><button type="button" id="callBtn">📞 কল শুরু করো</button>
-<button type="button" id="stopBtn" class="red" disabled>কল শেষ</button>
-<button type="button" id="speakTest" class="grey">🔊 স্পিকার টেস্ট</button></div>
-<p class="note" id="callStatus">কল শুরু করলে মাইকে কথা বলবা, আমি শুনে মুখে উত্তর দেবো। মাইক শুধু https-এ চলে।</p></section>
-<section><h2>👁️ চোখ (ক্যামেরা + ছবি)</h2>
-<video id="cam" autoplay playsinline muted></video>
-<div class="row"><button type="button" id="camBtn" class="grey">📷 ক্যামেরা চালু</button>
-<button type="button" id="shotBtn" disabled>📸 ছবি তুলে দেখাও</button>
-<label class="note">ছবি আপলোড: <input type="file" id="file" accept="image/*"></label></div>
-<img id="preview" alt="preview">
-<form id="visionForm" onsubmit="return false"><input type="text" id="visionQ" placeholder="ছবি নিয়ে কি জানতে চাও? (খালি রাখলেও হবে)">
-<button type="button" id="visionBtn">👁️ দেখো</button></form></section>
-<section><h2>💬 চ্যাট</h2>
-<div id="log"><div class="msg bot">আসসালামু আলাইকুম ভাই! আমি SHA ALI Agent. কি কাজ করতে হবে বলো। লিঙ্ক দিলে খুলে দেখবো।</div></div>
-<form id="f" onsubmit="return false"><input type="text" id="q" placeholder="এখানে লিখো... বা লিঙ্ক দাও" autocomplete="off">
-<button id="b" type="button">পাঠাও</button></form></section>
-<section><h2>🛠️ টুলস (হাত + পা)</h2>
-<div class="tools">
-<div class="tool">✋ <b>Browser</b><br><span class="note">লিঙ্ক খুলে title+লেখা আনে</span></div>
-<div class="tool">👁️ <b>Vision</b><br><span class="note">Gemini দিয়ে ছবি দেখে</span></div>
-<div class="tool">👂 <b>কান</b><br><span class="note">মাইকে বাংলা শোনে</span></div>
-<div class="tool">👄 <b>মুখ</b><br><span class="note">স্পিকারে বলে</span></div>
-<div class="tool">🧠 <b>৩ মস্তিষ্ক</b><br><span class="note">ভোট দিয়ে সেরা উত্তর</span></div>
-<div class="tool">🦶 <b>Sheet কাজ</b><br><span class="note">অফলাইনে sheet ধরে কাজ</span></div>
-<div class="tool">👃 <b>নাক</b><br><span class="note">এখনো গন্ধের সেন্সর নাই — সত্যি কথা</span></div>
+input[type=text]{flex:1;min-width:160px;padding:13px 15px;border-radius:999px;border:1px solid var(--line);background:rgba(2,12,22,.8);color:var(--txt);font-size:16px;outline:none}
+input[type=text]:focus{border-color:var(--cyan2);box-shadow:0 0 0 3px rgba(56,189,248,.22)}
+#activity{background:rgba(1,6,12,.85);border:1px solid rgba(56,189,248,.2);border-radius:12px;padding:10px;height:210px;overflow:auto;font-size:13px;line-height:1.7;color:#bae6fd;scroll-behavior:smooth}
+video{width:100%;max-height:250px;background:#000;border-radius:12px;border:1px solid rgba(56,189,248,.25)}
+#preview{max-width:100%;max-height:230px;border-radius:12px;display:none;margin-top:10px}
+.note{color:var(--mut);font-size:13px;line-height:1.55}
+.stack{display:flex;flex-direction:column;gap:14px}
+label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+@media(max-width:1080px){.layout{grid-template-columns:240px minmax(0,1fr)}.right{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:14px}}
+@media(max-width:720px){header{padding:12px 14px}.brand{letter-spacing:.22em}
+.layout{grid-template-columns:minmax(0,1fr);padding:10px;gap:10px}
+.center{order:-1}.right{grid-template-columns:minmax(0,1fr)}
+.orbWrap{width:min(270px,76vw)}#log{max-height:320px;min-height:160px}
+.controls button{flex:1 1 42%;padding:12px 10px;font-size:14px}}
+@media(prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;animation-iteration-count:1!important;transition:none!important;scroll-behavior:auto!important}}
+</style></head>
+<body data-state="idle">
+<header>
+ <div class="brand">SHA ALI<small>CONSCIOUSNESS INTERFACE</small></div>
+ <div class="clock"><b id="clock">--:--:--</b><span id="dateLine">SHA ALI SYSTEM</span></div>
+</header>
+<div class="layout">
+ <aside class="stack">
+  <section class="panel"><h2>◈ Headlines</h2>
+   <div class="headline"><span class="dot"></span><b>সিস্টেম চালু</b><br>৩ মস্তিষ্ক প্রস্তুত — Gemini, Groq, OpenRouter</div>
+   <div class="headline"><b>👁️ চোখ</b> — ক্যামেরা ও ছবি দেখে বলতে পারে</div>
+   <div class="headline"><b>👂 কান + 👄 মুখ</b> — বাংলায় শুনে বাংলায় উত্তর</div>
+   <div class="headline"><b>🌐 হাত</b> — লিঙ্ক দিলে ওয়েবসাইট খুলে পড়ে</div>
+   <div class="headline"><b>🦶 পা</b> — sheet ধরে অফলাইনেও কাজ চলে</div>
+  </section>
+  <section class="panel"><h2>◈ Tools</h2><div class="tools">
+   <div class="tool"><b>✋ Browser</b><span>লিঙ্ক খুলে title + লেখা আনে</span></div>
+   <div class="tool"><b>👁️ Vision</b><span>ছবি দেখে বর্ণনা দেয়</span></div>
+   <div class="tool"><b>👂 কান</b><span>মাইকে বাংলা শোনে</span></div>
+   <div class="tool"><b>👄 মুখ</b><span>স্পিকারে উত্তর বলে</span></div>
+   <div class="tool"><b>🧠 ৩ মস্তিষ্ক</b><span>ভোটে সেরা উত্তর বাছে</span></div>
+   <div class="tool"><b>👃 নাক</b><span>গন্ধের সেন্সর এখনো নাই — সত্যি কথা</span></div>
+  </div>
+  <form id="browserForm" onsubmit="return false"><input type="text" id="url" placeholder="লিঙ্ক দাও — example.com" autocomplete="off">
+  <button type="button" id="browserBtn">🌐 খোলো</button></form></section>
+ </aside>
+ <main class="panel center">
+  <div class="orbWrap" aria-hidden="true"><div class="ring"></div><div class="ring ring2"></div><div class="ring ring3"></div><div class="orb"></div></div>
+  <div class="state" id="stateLabel">● Standby</div>
+  <p class="status" id="callStatus">Start চাপ দিলে মাইকে কথা বলবা, আমি শুনে মুখে উত্তর দেবো।</p>
+  <div class="controls">
+   <button type="button" id="callBtn" class="primary">▶ Start</button>
+   <button type="button" id="muteBtn" disabled>🔇 Mute</button>
+   <button type="button" id="stopBtn" class="red" disabled>■ Terminate</button>
+   <button type="button" id="speakTest">🔊 স্পিকার টেস্ট</button>
+  </div>
+  <h2 style="text-align:left;margin-top:18px">◈ Live Transcript</h2>
+  <div id="log"><div class="msg bot">আসসালামু আলাইকুম ভাই! আমি SHA ALI. কি কাজ করতে হবে বলো। লিঙ্ক দিলে খুলে দেখবো।</div></div>
+  <form id="f" onsubmit="return false"><input type="text" id="q" placeholder="এখানে লিখো... বা লিঙ্ক দাও" autocomplete="off">
+  <button id="b" type="button" class="primary">পাঠাও</button></form>
+ </main>
+ <aside class="stack right">
+  <section class="panel"><h2>◈ Vision — চোখ</h2>
+   <video id="cam" autoplay playsinline muted></video>
+   <div class="row"><button type="button" id="camBtn">📷 ক্যামেরা চালু</button>
+   <button type="button" id="shotBtn" disabled>📸 ছবি তোলো</button></div>
+   <div class="row"><label class="note">ছবি আপলোড: <input type="file" id="file" accept="image/*"></label></div>
+   <img id="preview" alt="preview">
+   <form id="visionForm" onsubmit="return false"><input type="text" id="visionQ" placeholder="ছবি নিয়ে কি জানতে চাও?">
+   <button type="button" id="visionBtn">👁️ দেখো</button></form>
+  </section>
+  <section class="panel"><h2>🔴 Live Activity</h2><div id="activity">লোড হচ্ছে...</div></section>
+ </aside>
 </div>
-<form id="browserForm" onsubmit="return false"><input type="text" id="url" placeholder="ওয়েবসাইটের লিঙ্ক দাও, যেমন example.com">
-<button type="button" id="browserBtn">🌐 খোলো</button></form></section>
-<section><h2>🔴 লাইভ কাজ (সব দেখতে পারবা)</h2><div id="activity">লোড হচ্ছে...</div></section>
 <script>
 const $=id=>document.getElementById(id);const log=$('log');
+function setState(s,label){document.body.dataset.state=s;if(label)$('stateLabel').textContent=label;}
 window.addEventListener('error',e=>{try{const a=$('activity');if(a)a.textContent='JS ভুল: '+(e.message||e.type);}catch(_){}});
+function tickClock(){const d=new Date();$('clock').textContent=d.toLocaleTimeString('en-GB');
+$('dateLine').textContent=d.toLocaleDateString('bn-BD',{weekday:'long',day:'numeric',month:'long',year:'numeric'});}
+tickClock();setInterval(tickClock,1000);
 function add(t,c){const d=document.createElement('div');d.className='msg '+c;d.textContent=t;log.appendChild(d);log.scrollTop=log.scrollHeight;return d;}
 async function post(path,body){const r=await fetch(path,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok&&r.status>=500)throw new Error('server '+r.status);return r.json();}
-function speak(text){try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(text);u.lang='bn-BD';u.rate=1.1;
-const v=speechSynthesis.getVoices().find(v=>v.lang&&v.lang.startsWith('bn'));if(v)u.voice=v;speechSynthesis.speak(u);}catch(e){}}
-$('speakTest').onclick=()=>speak('আসসালামু আলাইকুম ভাই, আমি SHA ALI Agent, শুনতে পাচ্ছো?');
-async function ask(m,say){add(m,'me');const wait=add('ভাবতেছি...','bot');
-try{const d=await post('/chat',{message:m});const t=d.ok?d.text:('ভুল: '+(d.error||'উত্তর আসে নাই'));wait.textContent=t;if(say&&d.ok)speak(t);return t;}
-catch(e){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';return '';}}
+let muted=false,calling=false;
+function speak(text){if(muted)return;try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(text);u.lang='bn-BD';u.rate=1.1;
+const v=speechSynthesis.getVoices().find(v=>v.lang&&v.lang.startsWith('bn'));if(v)u.voice=v;
+u.onstart=()=>setState('speaking','● Speaking');u.onend=()=>setState(calling?'listening':'idle',calling?'● Listening':'● Standby');
+speechSynthesis.speak(u);}catch(e){}}
+$('speakTest').onclick=()=>speak('আসসালামু আলাইকুম ভাই, আমি SHA ALI, শুনতে পাচ্ছো?');
+async function ask(m,say){add(m,'me');const wait=add('ভাবতেছি...','bot');setState('thinking','● Thinking');
+try{const d=await post('/chat',{message:m});const t=d.ok?d.text:('ভুল: '+(d.error||'উত্তর আসে নাই'));wait.textContent=t;
+setState('idle','● Standby');if(say&&d.ok)speak(t);return t;}
+catch(e){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';setState('idle','● Standby');return '';}}
 let chatBusy=false;async function sendChat(e){if(e)e.preventDefault();if(chatBusy)return;const m=$('q').value.trim();if(!m)return;chatBusy=true;$('q').value='';$('b').disabled=true;try{await ask(m,false);}finally{chatBusy=false;$('b').disabled=false;$('q').focus();}}
 $('f').addEventListener('submit',sendChat);$('b').addEventListener('click',sendChat);
-let rec=null,calling=false;const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-function listen(){if(!calling)return;rec=new SR();rec.lang='bn-BD';rec.interimResults=false;
+let rec=null;const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+function listen(){if(!calling||muted)return;rec=new SR();rec.lang='bn-BD';rec.interimResults=false;
 rec.onresult=async e=>{const t=e.results[0][0].transcript;$('callStatus').textContent='শুনলাম: '+t;
 await ask(t,true);$('callStatus').textContent='উত্তর দিলাম, আবার বলো...';
 const wait=setInterval(()=>{if(!speechSynthesis.speaking){clearInterval(wait);listen();}},400);};
-rec.onerror=e=>{$('callStatus').textContent='মাইক ভুল: '+e.error+' (https + মাইক অনুমতি লাগবে)';if(calling)setTimeout(listen,1200);};
-try{rec.start();$('callStatus').textContent='👂 শুনতেছি... বলো';}catch(e){}}
+rec.onerror=e=>{$('callStatus').textContent='মাইক ভুল: '+e.error+' (https + মাইক অনুমতি লাগবে)';if(calling&&!muted)setTimeout(listen,1200);};
+try{rec.start();setState('listening','● Listening');$('callStatus').textContent='👂 শুনতেছি... বলো';}catch(e){}}
 $('callBtn').onclick=()=>{if(!SR){$('callStatus').textContent='এই ব্রাউজারে মাইক শোনা চলে না — Chrome ব্যবহার করো।';return;}
-calling=true;$('callBtn').disabled=true;$('stopBtn').disabled=false;speak('বলো ভাই, শুনতেছি');setTimeout(listen,900);};
-$('stopBtn').onclick=()=>{calling=false;try{rec&&rec.stop()}catch(e){}speechSynthesis.cancel();
-$('callBtn').disabled=false;$('stopBtn').disabled=true;$('callStatus').textContent='কল শেষ।';};
+calling=true;muted=false;$('muteBtn').textContent='🔇 Mute';
+$('callBtn').disabled=true;$('stopBtn').disabled=false;$('muteBtn').disabled=false;
+speak('বলো ভাই, শুনতেছি');setTimeout(listen,900);};
+$('muteBtn').onclick=()=>{muted=!muted;$('muteBtn').textContent=muted?'🔊 Unmute':'🔇 Mute';
+if(muted){try{rec&&rec.stop()}catch(e){}try{speechSynthesis.cancel()}catch(e){}
+setState('idle','● Muted');$('callStatus').textContent='Mute করা আছে।';}
+else{$('callStatus').textContent='Mute খুললাম, আবার বলো...';listen();}};
+$('stopBtn').onclick=()=>{calling=false;muted=false;try{rec&&rec.stop()}catch(e){}speechSynthesis.cancel();
+$('callBtn').disabled=false;$('stopBtn').disabled=true;$('muteBtn').disabled=true;$('muteBtn').textContent='🔇 Mute';
+setState('idle','● Standby');$('callStatus').textContent='কল শেষ।';};
 let imageData='';
 $('camBtn').onclick=async()=>{try{const s=await navigator.mediaDevices.getUserMedia({video:true,audio:false});
 $('cam').srcObject=s;$('shotBtn').disabled=false;$('camBtn').textContent='📷 ক্যামেরা চালু আছে';}
@@ -384,16 +467,17 @@ $('file').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileRe
 r.onload=()=>{imageData=r.result;$('preview').src=imageData;$('preview').style.display='block';};r.readAsDataURL(f);};
 async function sendVision(e){if(e)e.preventDefault();
 if(!imageData){add('আগে ছবি তোলো বা আপলোড করো','bot');return;}
-const wait=add('👁️ ছবি দেখতেছি...','bot');
+const wait=add('👁️ ছবি দেখতেছি...','bot');setState('thinking','● Thinking');
 try{const d=await post('/vision',{image:imageData,prompt:$('visionQ').value.trim()});
-wait.textContent=d.ok?d.text:('ভুল: '+(d.error||'দেখা গেল না'));if(d.ok)speak(d.text);}
-catch(err){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';}}
+wait.textContent=d.ok?d.text:('ভুল: '+(d.error||'দেখা গেল না'));setState('idle','● Standby');if(d.ok)speak(d.text);}
+catch(err){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';setState('idle','● Standby');}}
 $('visionForm').addEventListener('submit',sendVision);$('visionBtn').addEventListener('click',sendVision);
 async function sendBrowser(e){if(e)e.preventDefault();const u=$('url').value.trim();if(!u)return;
-const wait=add('🌐 খুলতেছি: '+u,'bot');
+const wait=add('🌐 খুলতেছি: '+u,'bot');setState('thinking','● Thinking');
 try{const d=await post('/browser',{url:u});
 wait.textContent=d.ok?('📄 '+d.title+'\n'+d.url+'\n\n'+d.text.slice(0,800)):('ভুল: '+d.error);}
-catch(err){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';}}
+catch(err){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';}
+setState('idle','● Standby');}
 $('browserForm').addEventListener('submit',sendBrowser);$('browserBtn').addEventListener('click',sendBrowser);
 let since=0,polling=false,pollErr=false;const act=$('activity');act.textContent='';
 async function poll(){if(polling)return;polling=true;
@@ -409,7 +493,7 @@ catch(e){if(!pollErr){pollErr=true;const div=document.createElement('div');
 div.textContent='⚠️ লাইভ log আসতেছে না, আবার চেষ্টা করতেছি...';act.appendChild(div);}}
 finally{polling=false;}}
 poll();setInterval(poll,1500);
-</script></main></body></html>
+</script></body></html>
 """
 
 class Handler(BaseHTTPRequestHandler):

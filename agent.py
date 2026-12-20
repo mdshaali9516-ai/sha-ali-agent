@@ -272,6 +272,60 @@ def vision_ask(image_data_url, prompt="এই ছবিতে কি আছে �
             last = str(e); log_event(f"⚠️ vision key {idx+1} কাজ করে নাই"); continue
     return {"ok": False, "error": f"ছবি দেখা গেল না: {last}"}
 
+def transcribe_groq(audio_data_url):
+    """কান (শক্তিশালী): দূর/আস্তে কথা Groq Whisper দিয়ে বাংলা লেখা বানায়।
+    audio_data_url = data:audio/webm;base64,... (MediaRecorder chunk)।
+    GROQ_API_KEY rotation; key না থাকলে/ fail হলে ok=False, frontend চুপচাপ SR-এ ফিরবে।"""
+    m = re.match(r"^data:(audio/[\w.+-]+)(?:;codecs=[^;,]+)?;base64,([A-Za-z0-9+/=]+)$",
+                 str(audio_data_url or ""))
+    if not m:
+        return {"ok": False, "error": "audio ঠিক নাই"}
+    mime, b64 = m.group(1), m.group(2)
+    if len(b64) > 4_000_000:
+        return {"ok": False, "error": "audio বেশি বড়"}
+    try:
+        audio = base64.b64decode(b64)
+    except Exception:
+        return {"ok": False, "error": "audio decode হয় নাই"}
+    if len(audio) < 2000:
+        return {"ok": False, "error": "audio খুব ছোট/চুপ"}
+    keys = keys_for("groq")
+    if not keys:
+        return {"ok": False, "error": "Groq key নাই"}
+    model = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo")
+    ext = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "mp4",
+           "audio/mpeg": "mp3", "audio/wav": "wav", "audio/x-wav": "wav"}.get(mime, "webm")
+    boundary = "----shaali" + str(int(time.time() * 1000))
+    def field(name, value):
+        return (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n"
+                f"{value}\r\n").encode()
+    body = b"".join([
+        field("model", model), field("language", "bn"),
+        field("response_format", "json"), field("temperature", "0"),
+        field("prompt", "বাংলা কথোপকথন। Sha Ali ভাই আস্তে বা দূর থেকে বলতে পারেন।"),
+        (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+         f"filename=\"voice.{ext}\"\r\nContent-Type: {mime}\r\n\r\n").encode(),
+        audio, f"\r\n--{boundary}--\r\n".encode()])
+    last = None
+    for idx, key in enumerate(keys[:3]):
+        try:
+            req = urllib.request.Request(
+                "https://api.groq.com/openai/v1/audio/transcriptions", data=body,
+                headers={"Content-Type": f"multipart/form-data; boundary={boundary}",
+                         "Authorization": f"Bearer {key}"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                data = json.loads(r.read())
+            text = str(data.get("text", "")).strip()
+            if text:
+                log_event(f"👂 Whisper শুনলাম: {text[:200]}")
+                return {"ok": True, "text": text, "provider": "groq-whisper", "model": model}
+            return {"ok": False, "error": "কথা বোঝা গেল না"}
+        except Exception as e:
+            last = str(e)[:200]
+            log_event(f"⚠️ Whisper key {idx+1} হয় নাই, পরেরটা...")
+            continue
+    return {"ok": False, "error": f"Whisper হয় নাই: {last}"}
+
 def ask_brain(prompt, keys=None):
     """আগের মতো: main আগে, তারপর backup provider গুলো।"""
     for p in ("gemini", "groq", "openrouter", "gemini_lite"):
@@ -550,158 +604,152 @@ def run_once():
 HOME_HTML = r"""<!DOCTYPE html>
 <html lang="bn"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#02070d">
+<meta name="theme-color" content="#ede9fe">
 <title>SHA ALI</title>
 <style>
 *{box-sizing:border-box}
-:root{--bg:#02070d;--panel:rgba(6,24,38,.72);--line:rgba(56,189,248,.35);--cyan:#38bdf8;--cyan2:#67e8f9;--txt:#e0f2fe;--mut:rgba(125,211,252,.65);--green:#34d399}
-html,body{margin:0;padding:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:hidden}
-body{background:radial-gradient(900px 600px at 50% -10%,rgba(14,116,233,.28),transparent 60%),radial-gradient(700px 500px at 90% 110%,rgba(8,145,178,.18),transparent 60%),var(--bg);min-height:100dvh}
-body::before{content:"";position:fixed;inset:0;pointer-events:none;opacity:.35;background:repeating-linear-gradient(0deg,transparent 0 39px,rgba(56,189,248,.06) 39px 40px),repeating-linear-gradient(90deg,transparent 0 39px,rgba(56,189,248,.06) 39px 40px)}
-header{position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line)}
-.brand{font-size:clamp(22px,4vw,34px);font-weight:800;letter-spacing:.35em;color:var(--cyan2);text-shadow:0 0 18px rgba(56,189,248,.8)}
-.brand small{display:block;font-size:11px;letter-spacing:.28em;color:var(--mut);font-weight:600;margin-top:2px}
-.clock{text-align:right;font-variant-numeric:tabular-nums;color:var(--cyan2)}
-.clock b{font-size:clamp(18px,3vw,26px);display:block}
-.clock span{font-size:11px;letter-spacing:.15em;color:var(--mut)}
-.layout{position:relative;display:grid;grid-template-columns:280px minmax(0,1fr) 320px;gap:14px;padding:14px;max-width:1500px;margin:0 auto;align-items:start}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px;box-shadow:0 0 24px rgba(14,116,233,.15) inset,0 8px 30px rgba(0,0,0,.35)}
-.panel h2{margin:0 0 12px;font-size:12px;letter-spacing:.28em;color:var(--cyan2);text-transform:uppercase}
-.headline{padding:10px 0;border-bottom:1px dashed rgba(56,189,248,.22);font-size:14px;line-height:1.55}
-.headline:last-child{border-bottom:0}.headline b{color:#fff}
-.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);box-shadow:0 0 10px var(--green);margin-right:7px;animation:pulse 1.8s infinite}
-@keyframes pulse{50%{opacity:.35}}
-.tools{display:grid;grid-template-columns:1fr 1fr;gap:9px}
-.tool{border:1px solid rgba(56,189,248,.25);border-radius:12px;padding:10px;font-size:13px;background:rgba(2,12,22,.55)}
-.tool b{display:block;color:#fff;margin-bottom:3px}.tool span{color:var(--mut);font-size:12px;line-height:1.45}
-.center{text-align:center}
-.orbWrap{position:relative;width:min(340px,78vw);aspect-ratio:1;margin:6px auto 4px}
-.ring{position:absolute;inset:0;border-radius:50%;border:1px solid rgba(103,232,249,.55);animation:spin 26s linear infinite;will-change:transform}
-.ring::before,.ring::after{content:"";position:absolute;border-radius:50%;border:1px dashed rgba(56,189,248,.5)}
-.ring::before{inset:7%}.ring::after{inset:16%;border-style:solid;border-color:rgba(56,189,248,.22)}
-.ring2{inset:4.5%;border-color:transparent;border-top-color:var(--cyan2);border-bottom-color:rgba(56,189,248,.7);animation:spinRev 14s linear infinite}
-.ring3{inset:11%;border-color:transparent;border-left-color:var(--cyan);border-right-color:rgba(103,232,249,.8);animation:spin 9s linear infinite}
+:root{--ink:#1e293b;--mut:#64748b;--violet:#7c3aed;--pink:#ec4899;--teal:#0d9488;--green:#16a34a;--red:#dc2626;--card:rgba(255,255,255,.78);--line:rgba(124,58,237,.16)}
+html,body{margin:0;padding:0;color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:hidden}
+body{min-height:100dvh;background:linear-gradient(160deg,#fdf2f8 0%,#ede9fe 38%,#dbeafe 72%,#ccfbf1 100%)}
+body::before{content:"";position:fixed;inset:0;pointer-events:none;background:radial-gradient(620px 420px at 18% 8%,rgba(236,72,153,.22),transparent 65%),radial-gradient(680px 460px at 86% 16%,rgba(56,189,248,.25),transparent 65%),radial-gradient(560px 420px at 50% 108%,rgba(45,212,191,.22),transparent 65%)}
+header{position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 22px;max-width:980px;margin:0 auto}
+.brand{font-size:clamp(22px,4vw,30px);font-weight:800;letter-spacing:.14em;background:linear-gradient(90deg,var(--violet),var(--pink),#0284c7);-webkit-background-clip:text;background-clip:text;color:transparent}
+.brand small{display:block;font-size:11px;letter-spacing:.3em;color:var(--mut);-webkit-text-fill-color:var(--mut);font-weight:600;margin-top:2px}
+.clock{text-align:right;font-variant-numeric:tabular-nums;color:#475569}
+.clock b{font-size:clamp(17px,3vw,23px);display:block}
+.clock span{font-size:11px;letter-spacing:.12em;color:var(--mut)}
+main{position:relative;max-width:680px;margin:6px auto 0;padding:0 16px;text-align:center}
+.card{background:var(--card);backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,.85);border-radius:32px;padding:30px 22px 26px;box-shadow:0 24px 60px rgba(124,58,237,.18),0 4px 18px rgba(2,132,199,.10)}
+.orbWrap{position:relative;width:min(300px,72vw);aspect-ratio:1;margin:0 auto}
+.ring{position:absolute;inset:0;border-radius:50%;border:2px solid rgba(167,139,250,.55);animation:spin 26s linear infinite;will-change:transform}
+.ring::before,.ring::after{content:"";position:absolute;border-radius:50%;border:2px dashed rgba(236,72,153,.35)}
+.ring::before{inset:7%}.ring::after{inset:16%;border-style:solid;border-color:rgba(56,189,248,.30)}
+.ring2{inset:4.5%;border-color:transparent;border-top-color:var(--pink);border-bottom-color:rgba(124,58,237,.7);animation:spinRev 14s linear infinite}
+.ring3{inset:11%;border-color:transparent;border-left-color:#38bdf8;border-right-color:rgba(45,212,191,.85);animation:spin 9s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}@keyframes spinRev{to{transform:rotate(-360deg)}}
-.orb{position:absolute;inset:24%;border-radius:50%;background:radial-gradient(circle at 38% 32%,#ecfeff 0,#67e8f9 18%,#0ea5e9 45%,#075985 72%,#082f49 100%);box-shadow:0 0 55px rgba(56,189,248,.85),0 0 130px rgba(14,165,233,.5),inset 0 0 45px rgba(255,255,255,.35);animation:breathe 3.6s ease-in-out infinite;will-change:transform,filter}
-@keyframes breathe{50%{transform:scale(1.055);filter:brightness(1.18)}}
-body[data-state="listening"] .orb{animation-duration:1.1s;box-shadow:0 0 70px rgba(52,211,153,.9),0 0 150px rgba(16,185,129,.5)}
+.orb{position:absolute;inset:23%;border-radius:50%;background:radial-gradient(circle at 38% 30%,#fff 0,#fbcfe8 22%,#c4b5fd 52%,#7dd3fc 82%,#5eead4 100%);box-shadow:0 0 46px rgba(236,72,153,.40),0 0 100px rgba(124,58,237,.25);animation:breathe 3.6s ease-in-out infinite;will-change:transform,filter}
+@keyframes breathe{50%{transform:scale(1.05);filter:brightness(1.08)}}
+body[data-state="listening"] .orb{animation-duration:1.1s;box-shadow:0 0 56px rgba(34,197,94,.55),0 0 110px rgba(45,212,191,.4)}
 body[data-state="thinking"] .ring{animation-duration:5s}
-body[data-state="thinking"] .orb{animation-duration:.8s;filter:saturate(1.5)}
+body[data-state="thinking"] .orb{animation-duration:.8s;filter:saturate(1.4)}
 body[data-state="speaking"] .orb{animation-duration:.55s}
-
-.face{position:absolute;inset:13%;display:none;filter:drop-shadow(0 0 18px rgba(56,189,248,.65));animation:breathe 3.6s ease-in-out infinite}
+.face{position:absolute;inset:12%;display:none;filter:drop-shadow(0 10px 22px rgba(190,24,93,.28));animation:breathe 3.6s ease-in-out infinite}
 body[data-face="female"] .faceFemale{display:block}
-body[data-face="female"] .orb{opacity:.16}
+body[data-face="female"] .orb{opacity:.28}
 .face .lid{transform-origin:center;transform-box:fill-box;animation:blink 4.6s infinite}
 @keyframes blink{0%,92%,100%{transform:scaleY(0)}95%{transform:scaleY(1)}}
 .face .mouth{transform-origin:center;transform-box:fill-box;transition:transform .12s}
 body[data-state="speaking"] .face .mouth{animation:talk .32s ease-in-out infinite alternate}
 @keyframes talk{from{transform:scaleY(.35)}to{transform:scaleY(1.35)}}
-body[data-state="listening"] .face{filter:drop-shadow(0 0 22px rgba(52,211,153,.8))}
-.state{font-size:12px;letter-spacing:.34em;color:var(--cyan2);text-transform:uppercase;margin:8px 0 2px}
-.status{color:var(--mut);font-size:14px;min-height:22px;margin:4px 0 12px}
-.controls{display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin:10px 0 4px}
-button{appearance:none;border:1px solid var(--line);background:rgba(8,47,73,.85);color:var(--txt);padding:12px 18px;border-radius:999px;font-size:15px;cursor:pointer;transition:transform .15s,box-shadow .15s;min-height:48px}
-button:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 0 18px rgba(56,189,248,.45)}
-button:active:not(:disabled){transform:scale(.98)}
-button.primary{background:linear-gradient(135deg,#0284c7,#0891b2);color:#fff;font-weight:700}
-button.red{background:rgba(127,29,29,.85);border-color:rgba(248,113,113,.6)}
-button:disabled{opacity:.42;cursor:not-allowed}
-#log{display:flex;flex-direction:column;gap:9px;min-height:190px;max-height:380px;overflow:auto;text-align:left;padding:4px 2px;scroll-behavior:smooth}
-.msg{padding:10px 14px;border-radius:14px;white-space:pre-wrap;word-break:break-word;max-width:88%;line-height:1.6;font-size:15px}
-.me{align-self:flex-end;background:linear-gradient(135deg,#0369a1,#0e7490);color:#fff;border-bottom-right-radius:4px}
-.bot{align-self:flex-start;background:rgba(8,47,73,.75);border:1px solid rgba(56,189,248,.28);border-bottom-left-radius:4px}
-form,.row{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
-input[type=text]{flex:1;min-width:160px;padding:13px 15px;border-radius:999px;border:1px solid var(--line);background:rgba(2,12,22,.8);color:var(--txt);font-size:16px;outline:none}
-input[type=text]:focus{border-color:var(--cyan2);box-shadow:0 0 0 3px rgba(56,189,248,.22)}
-#activity{background:rgba(1,6,12,.85);border:1px solid rgba(56,189,248,.2);border-radius:12px;padding:10px;height:210px;overflow:auto;font-size:13px;line-height:1.7;color:#bae6fd;scroll-behavior:smooth}
-video{width:100%;max-height:250px;background:#000;border-radius:12px;border:1px solid rgba(56,189,248,.25)}
-#preview{max-width:100%;max-height:230px;border-radius:12px;display:none;margin-top:10px}
+body[data-state="listening"] .face{filter:drop-shadow(0 10px 24px rgba(22,163,74,.45))}
+.state{font-size:12px;letter-spacing:.32em;color:var(--violet);font-weight:700;text-transform:uppercase;margin:16px 0 2px}
+.status{color:var(--mut);font-size:15px;min-height:23px;margin:4px 0 6px;line-height:1.55}
+.controls{display:flex;justify-content:center;align-items:flex-end;gap:26px;margin:20px 0 2px}
+.ctl{display:flex;flex-direction:column;align-items:center;gap:8px;font-size:13px;color:#475569;font-weight:600}
+button{appearance:none;border:0;cursor:pointer;font-family:inherit;transition:transform .15s,box-shadow .15s,opacity .15s}
+.controls button{width:72px;height:72px;border-radius:50%;font-size:29px;display:flex;align-items:center;justify-content:center;color:#fff;box-shadow:0 12px 26px rgba(30,41,59,.22)}
+.controls button:hover:not(:disabled){transform:translateY(-2px) scale(1.04)}
+.controls button:active:not(:disabled){transform:scale(.96)}
+#callBtn{background:linear-gradient(145deg,#22c55e,#0d9488)}
+#muteBtn{background:linear-gradient(145deg,#f59e0b,#f97316)}
+#stopBtn{background:linear-gradient(145deg,#ef4444,#be123c)}
+button:disabled{opacity:.35;cursor:not-allowed;box-shadow:none}
+details.more{position:relative;max-width:680px;margin:16px auto 34px;padding:0 16px}
+details.more>summary{cursor:pointer;text-align:center;color:#7c3aed;font-weight:700;font-size:14px;padding:10px;list-style:none}
+details.more>summary::-webkit-details-marker{display:none}
+.panel{background:var(--card);backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,.85);border-radius:20px;padding:16px;margin-top:12px;box-shadow:0 12px 32px rgba(124,58,237,.12);text-align:left}
+.panel h2{margin:0 0 12px;font-size:12px;letter-spacing:.24em;color:var(--violet);text-transform:uppercase}
+.headline{padding:9px 0;border-bottom:1px dashed var(--line);font-size:14px;line-height:1.55}
+.headline:last-child{border-bottom:0}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);margin-right:7px;animation:pulse 1.8s infinite}
+@keyframes pulse{50%{opacity:.35}}
+.tools{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.tool{border:1px solid var(--line);border-radius:14px;padding:10px;font-size:13px;background:rgba(255,255,255,.65)}
+.tool b{display:block;margin-bottom:3px}.tool span{color:var(--mut);font-size:12px;line-height:1.45}
+.smallbtn{padding:11px 18px;border-radius:999px;font-size:14px;background:#fff;color:var(--ink);border:1px solid var(--line);min-height:46px}
+.smallbtn.primary{background:linear-gradient(135deg,var(--violet),var(--pink));color:#fff;font-weight:700;border:0}
+#log{display:flex;flex-direction:column;gap:9px;min-height:150px;max-height:340px;overflow:auto;padding:4px 2px;scroll-behavior:smooth}
+.msg{padding:10px 14px;border-radius:16px;white-space:pre-wrap;word-break:break-word;max-width:88%;line-height:1.6;font-size:15px}
+.me{align-self:flex-end;background:linear-gradient(135deg,var(--violet),#0284c7);color:#fff;border-bottom-right-radius:4px}
+.bot{align-self:flex-start;background:#fff;border:1px solid var(--line);border-bottom-left-radius:4px}
+form,.row{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;align-items:center}
+input[type=text]{flex:1;min-width:150px;padding:13px 16px;border-radius:999px;border:1px solid var(--line);background:#fff;color:var(--ink);font-size:16px;outline:none}
+input[type=text]:focus{border-color:var(--violet);box-shadow:0 0 0 3px rgba(124,58,237,.18)}
+#activity{background:#fff;border:1px solid var(--line);border-radius:14px;padding:10px;height:180px;overflow:auto;font-size:13px;line-height:1.7;color:#475569;scroll-behavior:smooth}
+video{width:100%;max-height:240px;background:#0f172a;border-radius:14px}
+#preview{max-width:100%;max-height:220px;border-radius:14px;display:none;margin-top:10px}
 .note{color:var(--mut);font-size:13px;line-height:1.55}
-.stack{display:flex;flex-direction:column;gap:14px}
 label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-@media(max-width:1080px){.layout{grid-template-columns:240px minmax(0,1fr)}.right{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:14px}}
-@media(max-width:720px){header{padding:12px 14px}.brand{letter-spacing:.22em}
-.layout{grid-template-columns:minmax(0,1fr);padding:10px;gap:10px}
-.center{order:-1}.right{grid-template-columns:minmax(0,1fr)}
-.orbWrap{width:min(270px,76vw)}#log{max-height:320px;min-height:160px}
-.controls button{flex:1 1 42%;padding:12px 10px;font-size:14px}}
+@media(max-width:720px){header{padding:14px 16px}.card{padding:24px 16px 22px;border-radius:26px}
+.orbWrap{width:min(252px,70vw)}.controls{gap:20px}.controls button{width:66px;height:66px;font-size:27px}
+.tools{grid-template-columns:1fr}#log{max-height:300px}}
 @media(prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;animation-iteration-count:1!important;transition:none!important;scroll-behavior:auto!important}}
 </style></head>
 <body data-state="idle" data-face="female">
 <header>
- <div class="brand">SHA ALI<small>CONSCIOUSNESS INTERFACE</small></div>
- <div class="clock"><b id="clock">--:--:--</b><span id="dateLine">SHA ALI SYSTEM</span></div>
+ <div class="brand">SHA ALI<small>আপনার AI সহকারী</small></div>
+ <div class="clock"><b id="clock">--:--:--</b><span id="dateLine">SHA ALI</span></div>
 </header>
-<div class="layout">
- <aside class="stack">
-  <section class="panel"><h2>◈ Headlines</h2>
-   <div class="headline"><span class="dot"></span><b>সিস্টেম চালু</b><br>৩ মস্তিষ্ক প্রস্তুত — Gemini, Groq, OpenRouter</div>
-   <div class="headline"><b>👁️ চোখ</b> — ক্যামেরা ও ছবি দেখে বলতে পারে</div>
-   <div class="headline"><b>👂 কান + 👄 মুখ</b> — বাংলায় শুনে বাংলায় উত্তর</div>
-   <div class="headline"><b>🌐 হাত</b> — লিঙ্ক দিলে ওয়েবসাইট খুলে পড়ে</div>
-   <div class="headline"><b>🦶 পা</b> — sheet ধরে অফলাইনেও কাজ চলে</div>
-  </section>
-  <section class="panel"><h2>◈ Tools</h2><div class="tools">
-   <div class="tool"><b>🔎 Search + Browser</b><span>নিজে খুঁজে তথ্য আনে, লিঙ্ক খুলে পড়ে</span></div>
-   <div class="tool"><b>👁️ Vision</b><span>ছবি দেখে বর্ণনা দেয়</span></div>
-   <div class="tool"><b>👂 কান</b><span>মাইকে বাংলা শোনে</span></div>
-   <div class="tool"><b>👄 মুখ</b><span>স্পিকারে উত্তর বলে</span></div>
-   <div class="tool"><b>🧠 ৩ মস্তিষ্ক</b><span>ভোটে সেরা উত্তর বাছে</span></div>
-   <div class="tool"><b>👃 নাক</b><span>গন্ধের সেন্সর এখনো নাই — সত্যি কথা</span></div>
-  </div>
-  <form id="browserForm" onsubmit="return false"><input type="text" id="url" placeholder="লিঙ্ক দাও — example.com" autocomplete="off">
-  <button type="button" id="browserBtn">🌐 খোলো</button></form></section>
- </aside>
- <main class="panel center">
+<main>
+ <div class="card">
   <div class="orbWrap" aria-hidden="true"><div class="ring"></div><div class="ring ring2"></div><div class="ring ring3"></div><div class="orb"></div><svg class="face faceFemale" viewBox="0 0 200 200" aria-hidden="true">
-<path d="M38 190 Q26 70 58 38 Q100 8 142 38 Q174 70 162 190 Q146 150 148 96 L52 96 Q54 150 38 190Z" fill="#155e75" opacity=".95"/>
-<ellipse cx="100" cy="104" rx="52" ry="66" fill="rgba(8,47,73,.5)" stroke="#f0abfc" stroke-width="2"/>
-<path d="M48 92 Q54 34 100 34 Q146 34 152 92 Q128 56 100 58 Q72 56 48 92Z" fill="#0e7490"/>
-<ellipse cx="78" cy="104" rx="9" ry="7" fill="#fdf4ff"/><ellipse cx="122" cy="104" rx="9" ry="7" fill="#fdf4ff"/>
+<path d="M38 190 Q26 70 58 38 Q100 8 142 38 Q174 70 162 190 Q146 150 148 96 L52 96 Q54 150 38 190Z" fill="#4a2c2a"/>
+<ellipse cx="100" cy="104" rx="52" ry="66" fill="#fde8d7" stroke="#f9a8d4" stroke-width="2"/>
+<path d="M48 92 Q54 34 100 34 Q146 34 152 92 Q128 56 100 58 Q72 56 48 92Z" fill="#4a2c2a"/>
+<ellipse cx="78" cy="104" rx="9" ry="7" fill="#fff"/><ellipse cx="122" cy="104" rx="9" ry="7" fill="#fff"/>
 <circle cx="78" cy="104" r="3.2" fill="#3b0764"/><circle cx="122" cy="104" r="3.2" fill="#3b0764"/>
-<rect class="lid" x="67" y="95" width="22" height="16" rx="8" fill="#701a75"/><rect class="lid" x="111" y="95" width="22" height="16" rx="8" fill="#701a75"/>
-<path d="M66 90 Q78 84 90 90M110 90 Q122 84 134 90" stroke="#f5d0fe" stroke-width="3" fill="none" stroke-linecap="round"/>
-<path d="M64 98 l-6-4M136 98 l6-4" stroke="#f5d0fe" stroke-width="2.5" stroke-linecap="round"/>
-<circle cx="66" cy="128" r="9" fill="#f472b6" opacity=".35"/><circle cx="134" cy="128" r="9" fill="#f472b6" opacity=".35"/>
-<path d="M100 110 Q95 126 102 130" stroke="#f0abfc" stroke-width="2.5" fill="none" stroke-linecap="round"/>
-<ellipse class="mouth" cx="100" cy="148" rx="14" ry="7.5" fill="#fb7185" stroke="#fecdd3" stroke-width="1.5"/>
-<circle cx="100" cy="66" r="4" fill="#fde68a"/>
+<rect class="lid" x="67" y="95" width="22" height="16" rx="8" fill="#f5c9a6"/><rect class="lid" x="111" y="95" width="22" height="16" rx="8" fill="#f5c9a6"/>
+<path d="M66 90 Q78 84 90 90M110 90 Q122 84 134 90" stroke="#4a2c2a" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M64 98 l-6-4M136 98 l6-4" stroke="#4a2c2a" stroke-width="2.5" stroke-linecap="round"/>
+<circle cx="66" cy="128" r="9" fill="#f472b6" opacity=".45"/><circle cx="134" cy="128" r="9" fill="#f472b6" opacity=".45"/>
+<path d="M100 110 Q95 126 102 130" stroke="#d99a6c" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+<ellipse class="mouth" cx="100" cy="148" rx="14" ry="7.5" fill="#e11d63" stroke="#fda4af" stroke-width="1.5"/>
+<circle cx="100" cy="66" r="4" fill="#dc2626"/>
 </svg></div>
   <div class="state" id="stateLabel">● Standby</div>
-  <p class="status" id="callStatus">Start চাপ দিলে মাইকে কথা বলুন, আমি শুনে মুখে উত্তর দেবো।</p>
+  <p class="status" id="callStatus">কল বাটনে চাপ দিয়ে কথা বলুন, আমি শুনে উত্তর দেবো।</p>
   <div class="controls">
-   <button type="button" id="callBtn" class="primary">▶ Start</button>
-   <button type="button" id="muteBtn" disabled>🔇 Mute</button>
-   <button type="button" id="stopBtn" class="red" disabled>■ Terminate</button>
-   <button type="button" id="speakTest">🔊 স্পিকার টেস্ট</button>
+   <div class="ctl"><button type="button" id="callBtn" aria-label="কল শুরু">📞</button><span>কল</span></div>
+   <div class="ctl"><button type="button" id="muteBtn" disabled aria-label="ভয়েস বন্ধ">🔇</button><span>ভয়েস বন্ধ</span></div>
+   <div class="ctl"><button type="button" id="stopBtn" disabled aria-label="কল কাটা">📵</button><span>কল কাটা</span></div>
   </div>
-  <div class="controls" aria-label="ভয়েস">
-   <button type="button" id="voiceFemale" class="primary">👩 মেয়ে ভয়েস</button>
-  </div>
-  <h2 style="text-align:left;margin-top:18px">◈ Live Transcript</h2>
+ </div>
+</main>
+<details class="more">
+ <summary>আরো অপশন ▾</summary>
+ <section class="panel"><h2>কথা লিখে পাঠান</h2>
   <div id="log"><div class="msg bot">আসসালামু আলাইকুম ভাই! আমি SHA ALI. কি কাজ করতে হবে বলুন। লিঙ্ক দিলে খুলে দেখাবো।</div></div>
-  <form id="f" onsubmit="return false"><input type="text" id="q" placeholder="এখানে লিখো... বা লিঙ্ক দাও" autocomplete="off">
-  <button id="b" type="button" class="primary">পাঠাও</button></form>
- </main>
- <aside class="stack right">
-  <section class="panel"><h2>◈ Vision — চোখ</h2>
-   <video id="cam" autoplay playsinline muted></video>
-   <div class="row"><button type="button" id="camBtn">📷 ক্যামেরা চালু</button>
-   <button type="button" id="shotBtn" disabled>📸 ছবি তোলো</button></div>
-   <div class="row"><label class="note">ছবি আপলোড: <input type="file" id="file" accept="image/*"></label></div>
-   <img id="preview" alt="preview">
-   <form id="visionForm" onsubmit="return false"><input type="text" id="visionQ" placeholder="ছবি নিয়ে কি জানতে চাও?">
-   <button type="button" id="visionBtn">👁️ দেখো</button></form>
-  </section>
-  <section class="panel" id="browserPanel" style="display:none"><h2>🌐 Browser Preview</h2>
-   <div class="note" id="browserTitle"></div>
-   <iframe id="browserFrame" title="Browser preview" style="width:100%;height:320px;border:1px solid rgba(56,189,248,.3);border-radius:12px;background:#fff;margin-top:8px" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
-   <div class="row"><a id="browserLink" href="#" target="_blank" rel="noopener" style="color:#67e8f9">নতুন ট্যাবে খুলুন ↗</a></div>
-   <div class="note" id="browserNote"></div></section>
-  <section class="panel"><h2>🔴 Live Activity</h2><div id="activity">লোড হচ্ছে...</div></section>
- </aside>
-</div>
+  <form id="f" onsubmit="return false"><input type="text" id="q" placeholder="এখানে লিখুন... বা লিঙ্ক দিন" autocomplete="off">
+  <button id="b" type="button" class="smallbtn primary">পাঠাও</button></form>
+  <div class="row"><button type="button" id="voiceFemale" class="smallbtn primary">👩 মেয়ে ভয়েস</button>
+  <button type="button" id="speakTest" class="smallbtn">🔊 স্পিকার টেস্ট</button></div>
+ </section>
+ <section class="panel"><h2>Tools</h2><div class="tools">
+  <div class="tool"><b>🔎 Search + Browser</b><span>নিজে খুঁজে তথ্য আনে, লিঙ্ক খুলে পড়ে</span></div>
+  <div class="tool"><b>👁️ Vision</b><span>ছবি দেখে বর্ণনা দেয়</span></div>
+  <div class="tool"><b>👂 কান</b><span>মাইকে বাংলা শোনে</span></div>
+  <div class="tool"><b>👄 মুখ</b><span>স্পিকারে উত্তর বলে</span></div>
+  <div class="tool"><b>🧠 মস্তিষ্ক</b><span>সেরা উত্তর বেছে দেয়</span></div>
+  <div class="tool"><b>👃 নাক</b><span>গন্ধের সেন্সর এখনো নাই — সত্যি কথা</span></div>
+ </div>
+ <form id="browserForm" onsubmit="return false"><input type="text" id="url" placeholder="লিঙ্ক দিন — example.com" autocomplete="off">
+ <button type="button" id="browserBtn" class="smallbtn primary">🌐 খোলো</button></form></section>
+ <section class="panel"><h2>Vision — চোখ</h2>
+  <video id="cam" autoplay playsinline muted></video>
+  <div class="row"><button type="button" id="camBtn" class="smallbtn">📷 ক্যামেরা চালু</button>
+  <button type="button" id="shotBtn" class="smallbtn" disabled>📸 ছবি তোলো</button></div>
+  <div class="row"><label class="note">ছবি আপলোড: <input type="file" id="file" accept="image/*"></label></div>
+  <img id="preview" alt="preview">
+  <form id="visionForm" onsubmit="return false"><input type="text" id="visionQ" placeholder="ছবি নিয়ে কি জানতে চান?">
+  <button type="button" id="visionBtn" class="smallbtn primary">👁️ দেখো</button></form>
+ </section>
+ <section class="panel" id="browserPanel" style="display:none"><h2>🌐 Browser Preview</h2>
+  <div class="note" id="browserTitle"></div>
+  <iframe id="browserFrame" title="Browser preview" style="width:100%;height:320px;border:1px solid rgba(124,58,237,.25);border-radius:14px;background:#fff;margin-top:8px" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
+  <div class="row"><a id="browserLink" href="#" target="_blank" rel="noopener" style="color:#7c3aed;font-weight:700">নতুন ট্যাবে খুলুন ↗</a></div>
+  <div class="note" id="browserNote"></div></section>
+ <section class="panel"><h2>Live Activity</h2><div id="activity">লোড হচ্ছে...</div></section>
+</details>
 <script>
 const $=id=>document.getElementById(id);const log=$('log');
 function setState(s,label){document.body.dataset.state=s;if(label)$('stateLabel').textContent=label;}
@@ -741,6 +789,7 @@ await new Promise(resolve=>{ttsAudio=new Audio(url);
 ttsAudio.onended=resolve;ttsAudio.onerror=resolve;
 ttsAudio.play().catch(()=>resolve());});}
 async function speak(text){if(muted||!text)return;const seq=++speakSeq;
+try{stopSegment();}catch(e){} // নিজের voice নিজে record করবে না
 try{speechSynthesis.cancel();}catch(e){}
 if(ttsAudio){try{ttsAudio.pause();}catch(e){}ttsAudio=null;}
 const clean=String(text).replace(/https?:\/\/\S+/g,'').replace(/সূত্র\s*[:：][\s\S]*$/,'').replace(/\*\*/g,'').trim();
@@ -778,22 +827,83 @@ if(say&&d.ok)speak(t);return t;}
 catch(e){if(preTab&&!preTab.closed){try{preTab.close();}catch(_){}}wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';setState('idle','● Standby');return '';}}
 let chatBusy=false;async function sendChat(e){if(e)e.preventDefault();if(chatBusy)return;const m=$('q').value.trim();if(!m)return;chatBusy=true;$('q').value='';$('b').disabled=true;try{await ask(m,false);}finally{chatBusy=false;$('b').disabled=false;$('q').focus();}}
 $('f').addEventListener('submit',sendChat);$('b').addEventListener('click',sendChat);
-let rec=null,processing=false,finalText='',silenceTimer=null,restartTimer=null,recRunning=false;
+let rec=null,processing=false,finalText='',silenceTimer=null,restartTimer=null,recRunning=false,listenStarting=false;
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+// --- শক্তিশালী কান: AGC mic + level meter + MediaRecorder segment + Groq Whisper fallback ---
+// দূর/আস্তে কথা: autoGainControl বাড়িয়ে দেয়, noiseSuppression বন্ধ (আস্তে কথা কেটে ফেলে না),
+// echoCancellation চালু (নিজের voice নিজে শোনে না)। SR বুঝতে না পারলে segment Whisper-এ যায়।
+let micStream=null,micCtx=null,analyser=null,levelTimer=null,curLevel=0;
+let recorder=null,recChunks=[],recSegments=[],segmentTimer=null,segmentLevel=0;
+let transcribing=false,lastSrAt=0,lastFallbackAt=0,lastHandledText='',lastHandledAt=0,watchdog=null;
+async function ensureMic(){
+if(micStream&&micStream.getAudioTracks().some(t=>t.readyState==='live'))return true;
+try{micStream=await navigator.mediaDevices.getUserMedia({audio:{autoGainControl:true,noiseSuppression:false,echoCancellation:true,channelCount:1,sampleRate:48000},video:false});}
+catch(e){try{micStream=await navigator.mediaDevices.getUserMedia({audio:true,video:false});}catch(_){return false;}}
+try{micCtx=new (window.AudioContext||window.webkitAudioContext)();
+const src=micCtx.createMediaStreamSource(micStream);analyser=micCtx.createAnalyser();analyser.fftSize=1024;src.connect(analyser);
+const buf=new Float32Array(analyser.fftSize);clearInterval(levelTimer);
+levelTimer=setInterval(()=>{if(!analyser)return;analyser.getFloatTimeDomainData(buf);
+let sum=0;for(let i=0;i<buf.length;i++)sum+=buf[i]*buf[i];
+curLevel=Math.sqrt(sum/buf.length);if(curLevel>segmentLevel)segmentLevel=curLevel;},100);}catch(e){}
+return true;}
+function recordingWanted(){return calling&&!muted&&!processing&&!ttsSpeaking&&micStream&&window.MediaRecorder;}
+function startSegment(){if(!recordingWanted()||(recorder&&recorder.state==='recording'))return;
+try{const mime=['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg;codecs=opus'].find(m=>MediaRecorder.isTypeSupported(m));
+recorder=new MediaRecorder(micStream,mime?{mimeType:mime,audioBitsPerSecond:32000}:{audioBitsPerSecond:32000});
+recChunks=[];segmentLevel=0;
+recorder.ondataavailable=e=>{if(e.data&&e.data.size)recChunks.push(e.data);};
+recorder.onstop=()=>{const blob=new Blob(recChunks,{type:(recorder&&recorder.mimeType)||'audio/webm'});
+if(blob.size>2000){recSegments.push({blob:blob,level:segmentLevel,at:Date.now(),used:false});recSegments=recSegments.slice(-3);}
+recorder=null;if(recordingWanted())startSegment();};
+recorder.start();clearTimeout(segmentTimer);
+segmentTimer=setTimeout(()=>stopSegment(),6000);}catch(e){recorder=null;}}
+function stopSegment(){clearTimeout(segmentTimer);
+try{if(recorder&&recorder.state==='recording')recorder.stop();}catch(e){}}
+function blobDataUrl(blob){return new Promise(res=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=()=>res('');r.readAsDataURL(blob);});}
+async function whisperFallback(force){
+if(!calling||muted||processing||ttsSpeaking||transcribing)return false;
+const now=Date.now();
+if(!force&&now-lastSrAt<5000)return false;          // SR নিজেই শুনতেছে, দরকার নাই
+if(now-lastFallbackAt<8000)return false;            // ঘন ঘন Whisper ডাকবে না
+stopSegment();await new Promise(r=>setTimeout(r,450));
+const cand=recSegments.filter(s=>!s.used&&now-s.at<20000&&s.level>0.006)
+.sort((a,b)=>b.level-a.level)[0];
+if(!cand)return false;                              // আসলে চুপ ছিল, পাঠানোর দরকার নাই
+cand.used=true;lastFallbackAt=Date.now();transcribing=true;
+$('callStatus').textContent='👂 আস্তে কথা বুঝতেছি...';
+try{const dataUrl=await blobDataUrl(cand.blob);if(!dataUrl)return false;
+const d=await post('/transcribe',{audio:dataUrl});
+const t=d&&d.ok?String(d.text||'').trim():'';
+if(t&&!(t===lastHandledText&&Date.now()-lastHandledAt<15000)){handleFinal(t);return true;}
+return false;}catch(e){return false;}finally{transcribing=false;}}
 function scheduleRestart(delay){clearTimeout(restartTimer);
-restartTimer=setTimeout(()=>{if(calling&&!muted&&!processing&&!ttsSpeaking)listen();},delay||350);}
+restartTimer=setTimeout(()=>{if(calling&&!muted&&!processing&&!ttsSpeaking)listen();},delay||300);}
 async function handleFinal(t){if(!t||processing)return;processing=true;finalText='';
+lastHandledText=t;lastHandledAt=Date.now();clearTimeout(watchdog);stopSegment();
+try{rec&&rec.stop();}catch(e){}
 $('callStatus').textContent='শুনলাম: '+t;
 try{await ask(t,true);}finally{processing=false;
 const wait=setInterval(()=>{if(!ttsSpeaking&&!speechSynthesis.speaking){clearInterval(wait);
 if(calling&&!muted){$('callStatus').textContent='👂 শুনতেছি... বলুন';scheduleRestart(150);}}},250);}}
-function listen(){if(!calling||muted||processing||ttsSpeaking||recRunning)return;
-rec=new SR();rec.lang='bn-BD';rec.continuous=true;rec.interimResults=true;rec.maxAlternatives=1;
+function pickAlt(r){let best=r[0];for(let i=1;i<r.length;i++){if((r[i].confidence||0)>(best.confidence||0))best=r[i];}return best.transcript;}
+async function listen(){if(!calling||muted||processing||ttsSpeaking||recRunning||listenStarting)return;
+listenStarting=true;
+try{await ensureMic();}finally{listenStarting=false;}
+if(!calling||muted||processing||ttsSpeaking)return;
+startSegment();
+clearTimeout(watchdog);
+watchdog=setTimeout(()=>{if(calling&&!muted&&!processing&&!ttsSpeaking&&Date.now()-lastSrAt>6000)whisperFallback(false);},7000);
+if(!SR){ // SR নাই - শুধু Whisper segment দিয়ে শোনা
+clearTimeout(watchdog);
+watchdog=setTimeout(async()=>{await whisperFallback(true);
+if(calling&&!muted&&!processing&&!ttsSpeaking)listen();},6500);
+setState('listening','● Listening');$('callStatus').textContent='👂 শুনতেছি... বলুন';return;}
+rec=new SR();rec.lang='bn-BD';rec.continuous=true;rec.interimResults=true;rec.maxAlternatives=3;
 rec.onstart=()=>{recRunning=true;setState('listening','● Listening');$('callStatus').textContent='👂 শুনতেছি... বলুন';};
-rec.onresult=e=>{let interim='';
+rec.onresult=e=>{let interim='';lastSrAt=Date.now();
 for(let i=e.resultIndex;i<e.results.length;i++){const r=e.results[i];
-if(r.isFinal){finalText=(finalText+' '+r[0].transcript).trim();}
-else interim+=r[0].transcript;}
+if(r.isFinal){finalText=(finalText+' '+pickAlt(r)).trim();}
+else interim+=pickAlt(r);}
 const shown=(finalText+' '+interim).trim();
 if(shown)$('callStatus').textContent='👂 '+shown;
 clearTimeout(silenceTimer);
@@ -801,20 +911,28 @@ if(finalText)silenceTimer=setTimeout(()=>handleFinal(finalText),550);};
 rec.onerror=e=>{recRunning=false;
 if(e.error==='not-allowed'||e.error==='service-not-allowed'){
 $('callStatus').textContent='মাইক অনুমতি দিন ভাই, তারপর আবার Start চাপ দিন।';return;}
-// no-speech/aborted/network - চুপচাপ আবার শোনা শুরু, কথা মিস হবে না
-scheduleRestart(e.error==='network'?1200:400);};
-rec.onend=()=>{recRunning=false;if(calling&&!muted&&!processing&&!ttsSpeaking)scheduleRestart(250);};
-try{rec.start();}catch(e){recRunning=false;scheduleRestart(600);}}
-$('callBtn').onclick=()=>{if(!SR){$('callStatus').textContent='এই ব্রাউজারে মাইক শোনা চলে না — Chrome ব্যবহার করো।';return;}
-calling=true;muted=false;$('muteBtn').textContent='🔇 Mute';
+// no-speech/network/aborted: আস্তে কথা থাকলে Whisper দিয়ে বুঝে নাও, তারপর আবার শোনা
+whisperFallback(false);
+scheduleRestart(e.error==='network'?900:300);};
+rec.onend=()=>{recRunning=false;
+if(calling&&!muted&&!processing&&!ttsSpeaking){whisperFallback(false);scheduleRestart(200);}};
+try{rec.start();}catch(e){recRunning=false;scheduleRestart(500);}}
+$('callBtn').onclick=async()=>{if(!SR&&!window.MediaRecorder){$('callStatus').textContent='এই ব্রাউজারে মাইক শোনা চলে না — Chrome ব্যবহার করো।';return;}
+calling=true;muted=false;$('muteBtn').textContent='🔇';
 $('callBtn').disabled=true;$('stopBtn').disabled=false;$('muteBtn').disabled=false;
+const micOk=await ensureMic();
+if(!micOk)$('callStatus').textContent='মাইক অনুমতি দিন ভাই, তারপর আবার Start চাপ দিন।';
 speak('বলুন ভাই, শুনতেছি');setTimeout(listen,700);};
-$('muteBtn').onclick=()=>{muted=!muted;$('muteBtn').textContent=muted?'🔊 Unmute':'🔇 Mute';
-if(muted){clearTimeout(silenceTimer);clearTimeout(restartTimer);speakSeq++;ttsSpeaking=false;try{rec&&rec.stop()}catch(e){}try{speechSynthesis.cancel()}catch(e){}if(ttsAudio){try{ttsAudio.pause()}catch(e){}}
+$('muteBtn').onclick=()=>{muted=!muted;$('muteBtn').textContent=muted?'🔊':'🔇';
+if(muted){clearTimeout(silenceTimer);clearTimeout(restartTimer);clearTimeout(watchdog);stopSegment();speakSeq++;ttsSpeaking=false;try{rec&&rec.stop()}catch(e){}try{speechSynthesis.cancel()}catch(e){}if(ttsAudio){try{ttsAudio.pause()}catch(e){}}
 setState('idle','● Muted');$('callStatus').textContent='Mute করা আছে।';}
 else{$('callStatus').textContent='Mute খুললাম, আবার বলুন...';scheduleRestart(200);}};
-$('stopBtn').onclick=()=>{calling=false;muted=false;processing=false;clearTimeout(silenceTimer);clearTimeout(restartTimer);speakSeq++;ttsSpeaking=false;try{rec&&rec.stop()}catch(e){}speechSynthesis.cancel();if(ttsAudio){try{ttsAudio.pause()}catch(e){}}
-$('callBtn').disabled=false;$('stopBtn').disabled=true;$('muteBtn').disabled=true;$('muteBtn').textContent='🔇 Mute';
+$('stopBtn').onclick=()=>{calling=false;muted=false;processing=false;clearTimeout(silenceTimer);clearTimeout(restartTimer);clearTimeout(watchdog);stopSegment();speakSeq++;ttsSpeaking=false;try{rec&&rec.stop()}catch(e){}speechSynthesis.cancel();if(ttsAudio){try{ttsAudio.pause()}catch(e){}}
+clearInterval(levelTimer);analyser=null;
+if(micStream){micStream.getTracks().forEach(t=>t.stop());micStream=null;}
+if(micCtx){try{micCtx.close();}catch(e){}micCtx=null;}
+recSegments=[];
+$('callBtn').disabled=false;$('stopBtn').disabled=true;$('muteBtn').disabled=true;$('muteBtn').textContent='🔇';
 setState('idle','● Standby');$('callStatus').textContent='কল শেষ।';};
 let imageData='';
 $('camBtn').onclick=async()=>{try{const s=await navigator.mediaDevices.getUserMedia({video:true,audio:false});
@@ -877,7 +995,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, HOME_HTML, "text/html; charset=utf-8")
         elif path == "/health":
             self._send(200, json.dumps({"ok": True, "agent": "SHA ALI Agent",
-                "features": ["call-voice-in-out", "microsoft-voice", "gemini-tts", "face-modes", "camera", "vision", "browser", "web-search", "live-activity", "tools", "continuous-listening", "conversation-memory", "browser-preview"],
+                "features": ["call-voice-in-out", "microsoft-voice", "gemini-tts", "face-modes", "camera", "vision", "browser", "web-search", "live-activity", "tools", "continuous-listening", "conversation-memory", "browser-preview", "strong-hearing", "groq-whisper"],
                 "keys": {p: len(keys_for(p)) for p in ("gemini", "groq", "openrouter")}}))
         elif path == "/activity":
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -888,9 +1006,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, json.dumps({"ok": False, "error": "not found"}))
 
     def do_POST(self):
-        if self.path not in ("/chat", "/browser", "/vision", "/search", "/tts"):
+        if self.path not in ("/chat", "/browser", "/vision", "/search", "/tts", "/transcribe"):
             return self._send(404, json.dumps({"ok": False, "error": "not found"}))
-        limit = 7_000_000 if self.path == "/vision" else 20000
+        limit = 7_000_000 if self.path == "/vision" else 4_500_000 if self.path == "/transcribe" else 20000
         try:
             length = min(int(self.headers.get("Content-Length") or 0), limit)
             payload = json.loads(self.rfile.read(length) or b"{}")
@@ -901,6 +1019,9 @@ class Handler(BaseHTTPRequestHandler):
             if audio:
                 return self._send(200, audio, mime)
             return self._send(200, json.dumps({"ok": False, "error": mime}, ensure_ascii=False))
+        if self.path == "/transcribe":
+            result = transcribe_groq(payload.get("audio", ""))
+            return self._send(200, json.dumps(result, ensure_ascii=False))
         if self.path == "/search":
             q = str(payload.get("query", "")).strip()
             if not q:

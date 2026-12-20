@@ -104,7 +104,53 @@ def _call(provider, prompt, system="তুমি SHA ALI Agent, ভাইয়�
     return {"ok": False, "provider": provider, "error": f"সব {provider} API শেষ/ভুল: {last}"}
 
 
-# --- Gemini TTS: সুন্দর professional ছেলে/মেয়ে ভয়েস ---
+# --- Microsoft Edge neural TTS (primary, free): বাংলা ছেলে/মেয়ে ভয়েস ---
+EDGE_VOICES = {"male": os.getenv("EDGE_TTS_VOICE_MALE", "bn-BD-PradeepNeural"),
+               "female": os.getenv("EDGE_TTS_VOICE_FEMALE", "bn-BD-NabanitaNeural")}
+
+def _clean_tts_text(text):
+    clean = re.sub(r"https?://\S+", "", str(text or ""))
+    clean = re.sub(r"সূত্র\s*[:：].*$", "", clean, flags=re.S)
+    return clean.replace("**", "").replace("#", "").strip()[:700]
+
+def tts_edge(text, gender="male"):
+    """Edge neural TTS দিয়ে MP3 audio। ফেরত: (mp3_bytes, None) বা (None, error)।"""
+    clean = _clean_tts_text(text)
+    if not clean:
+        return None, "খালি লেখা"
+    try:
+        import asyncio, edge_tts
+    except Exception as e:
+        return None, f"edge-tts নাই: {e}"
+    voice = EDGE_VOICES.get(gender, EDGE_VOICES["male"])
+    async def _run():
+        data = b""
+        async for chunk in edge_tts.Communicate(clean, voice).stream():
+            if chunk["type"] == "audio":
+                data += chunk["data"]
+        return data
+    try:
+        mp3 = asyncio.run(asyncio.wait_for(_run(), timeout=25))
+        if not mp3:
+            return None, "Edge TTS খালি audio"
+        log_event(f"🔊 Microsoft voice ({gender}/{voice}) তৈরি")
+        return mp3, None
+    except Exception as e:
+        log_event(f"⚠️ Microsoft voice হয় নাই ({str(e)[:80]}), Gemini চেষ্টা...")
+        return None, str(e)[:200]
+
+def tts_speak(text, gender="male"):
+    """Primary Microsoft Edge, fallback Gemini, তারপর frontend browser voice।
+    ফেরত: (audio_bytes, mime) বা (None, error)।"""
+    mp3, err = tts_edge(text, gender)
+    if mp3:
+        return mp3, "audio/mpeg"
+    wav, err2 = tts_gemini(text, gender)
+    if wav:
+        return wav, "audio/wav"
+    return None, err2 or err or "TTS হয় নাই"
+
+# --- Gemini TTS (fallback): ছেলে/মেয়ে ভয়েস ---
 TTS_VOICES = {"male": os.getenv("GEMINI_TTS_VOICE_MALE", "Charon"),
               "female": os.getenv("GEMINI_TTS_VOICE_FEMALE", "Kore")}
 TTS_MODELS = [os.getenv("GEMINI_TTS_MODEL", "gemini-2.5-flash-preview-tts"),
@@ -774,7 +820,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, HOME_HTML, "text/html; charset=utf-8")
         elif path == "/health":
             self._send(200, json.dumps({"ok": True, "agent": "SHA ALI Agent",
-                "features": ["call-voice-in-out", "gemini-tts", "face-modes", "camera", "vision", "browser", "web-search", "live-activity", "tools"],
+                "features": ["call-voice-in-out", "microsoft-voice", "gemini-tts", "face-modes", "camera", "vision", "browser", "web-search", "live-activity", "tools"],
                 "keys": {p: len(keys_for(p)) for p in ("gemini", "groq", "openrouter")}}))
         elif path == "/activity":
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -794,10 +840,10 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return self._send(400, json.dumps({"ok": False, "error": "ভুল request"}))
         if self.path == "/tts":
-            wav, err = tts_gemini(payload.get("text", ""), str(payload.get("gender", "male")))
-            if wav:
-                return self._send(200, wav, "audio/wav")
-            return self._send(200, json.dumps({"ok": False, "error": err}, ensure_ascii=False))
+            audio, mime = tts_speak(payload.get("text", ""), str(payload.get("gender", "male")))
+            if audio:
+                return self._send(200, audio, mime)
+            return self._send(200, json.dumps({"ok": False, "error": mime}, ensure_ascii=False))
         if self.path == "/search":
             q = str(payload.get("query", "")).strip()
             if not q:

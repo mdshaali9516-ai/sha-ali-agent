@@ -318,22 +318,22 @@ video{width:100%;max-height:320px;background:#000;border-radius:10px}
 <h1>SHA ALI Agent</h1>
 <p class="sub">চোখ 👁️ কান 👂 মুখ 👄 হাত ✋ পা 🦶 — ৩ মস্তিষ্ক: Gemini + Groq + OpenRouter</p>
 <section><h2>📞 কল সেকশন (কান + মুখ)</h2>
-<div class="row"><button id="callBtn">📞 কল শুরু করো</button>
-<button id="stopBtn" class="red" disabled>কল শেষ</button>
-<button id="speakTest" class="grey">🔊 স্পিকার টেস্ট</button></div>
+<div class="row"><button type="button" id="callBtn">📞 কল শুরু করো</button>
+<button type="button" id="stopBtn" class="red" disabled>কল শেষ</button>
+<button type="button" id="speakTest" class="grey">🔊 স্পিকার টেস্ট</button></div>
 <p class="note" id="callStatus">কল শুরু করলে মাইকে কথা বলবা, আমি শুনে মুখে উত্তর দেবো। মাইক শুধু https-এ চলে।</p></section>
 <section><h2>👁️ চোখ (ক্যামেরা + ছবি)</h2>
 <video id="cam" autoplay playsinline muted></video>
-<div class="row"><button id="camBtn" class="grey">📷 ক্যামেরা চালু</button>
-<button id="shotBtn" disabled>📸 ছবি তুলে দেখাও</button>
+<div class="row"><button type="button" id="camBtn" class="grey">📷 ক্যামেরা চালু</button>
+<button type="button" id="shotBtn" disabled>📸 ছবি তুলে দেখাও</button>
 <label class="note">ছবি আপলোড: <input type="file" id="file" accept="image/*"></label></div>
 <img id="preview" alt="preview">
-<form id="visionForm"><input type="text" id="visionQ" placeholder="ছবি নিয়ে কি জানতে চাও? (খালি রাখলেও হবে)">
-<button type="submit">👁️ দেখো</button></form></section>
+<form id="visionForm" onsubmit="return false"><input type="text" id="visionQ" placeholder="ছবি নিয়ে কি জানতে চাও? (খালি রাখলেও হবে)">
+<button type="button" id="visionBtn">👁️ দেখো</button></form></section>
 <section><h2>💬 চ্যাট</h2>
 <div id="log"><div class="msg bot">আসসালামু আলাইকুম ভাই! আমি SHA ALI Agent. কি কাজ করতে হবে বলো। লিঙ্ক দিলে খুলে দেখবো।</div></div>
-<form id="f"><input type="text" id="q" placeholder="এখানে লিখো... বা লিঙ্ক দাও" autocomplete="off">
-<button id="b" type="submit">পাঠাও</button></form></section>
+<form id="f" onsubmit="return false"><input type="text" id="q" placeholder="এখানে লিখো... বা লিঙ্ক দাও" autocomplete="off">
+<button id="b" type="button">পাঠাও</button></form></section>
 <section><h2>🛠️ টুলস (হাত + পা)</h2>
 <div class="tools">
 <div class="tool">✋ <b>Browser</b><br><span class="note">লিঙ্ক খুলে title+লেখা আনে</span></div>
@@ -344,20 +344,22 @@ video{width:100%;max-height:320px;background:#000;border-radius:10px}
 <div class="tool">🦶 <b>Sheet কাজ</b><br><span class="note">অফলাইনে sheet ধরে কাজ</span></div>
 <div class="tool">👃 <b>নাক</b><br><span class="note">এখনো গন্ধের সেন্সর নাই — সত্যি কথা</span></div>
 </div>
-<form id="browserForm"><input type="text" id="url" placeholder="ওয়েবসাইটের লিঙ্ক দাও, যেমন example.com">
-<button type="submit">🌐 খোলো</button></form></section>
+<form id="browserForm" onsubmit="return false"><input type="text" id="url" placeholder="ওয়েবসাইটের লিঙ্ক দাও, যেমন example.com">
+<button type="button" id="browserBtn">🌐 খোলো</button></form></section>
 <section><h2>🔴 লাইভ কাজ (সব দেখতে পারবা)</h2><div id="activity">লোড হচ্ছে...</div></section>
 <script>
 const $=id=>document.getElementById(id);const log=$('log');
+window.addEventListener('error',e=>{try{const a=$('activity');if(a)a.textContent='JS ভুল: '+(e.message||e.type);}catch(_){}});
 function add(t,c){const d=document.createElement('div');d.className='msg '+c;d.textContent=t;log.appendChild(d);log.scrollTop=log.scrollHeight;return d;}
-async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return r.json();}
+async function post(path,body){const r=await fetch(path,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok&&r.status>=500)throw new Error('server '+r.status);return r.json();}
 function speak(text){try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(text);u.lang='bn-BD';u.rate=1.1;
 const v=speechSynthesis.getVoices().find(v=>v.lang&&v.lang.startsWith('bn'));if(v)u.voice=v;speechSynthesis.speak(u);}catch(e){}}
 $('speakTest').onclick=()=>speak('আসসালামু আলাইকুম ভাই, আমি SHA ALI Agent, শুনতে পাচ্ছো?');
 async function ask(m,say){add(m,'me');const wait=add('ভাবতেছি...','bot');
 try{const d=await post('/chat',{message:m});const t=d.ok?d.text:('ভুল: '+(d.error||'উত্তর আসে নাই'));wait.textContent=t;if(say&&d.ok)speak(t);return t;}
 catch(e){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';return '';}}
-$('f').onsubmit=async e=>{e.preventDefault();const m=$('q').value.trim();if(!m)return;$('q').value='';$('b').disabled=true;await ask(m,false);$('b').disabled=false;$('q').focus();};
+let chatBusy=false;async function sendChat(e){if(e)e.preventDefault();if(chatBusy)return;const m=$('q').value.trim();if(!m)return;chatBusy=true;$('q').value='';$('b').disabled=true;try{await ask(m,false);}finally{chatBusy=false;$('b').disabled=false;$('q').focus();}}
+$('f').addEventListener('submit',sendChat);$('b').addEventListener('click',sendChat);
 let rec=null,calling=false;const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 function listen(){if(!calling)return;rec=new SR();rec.lang='bn-BD';rec.interimResults=false;
 rec.onresult=async e=>{const t=e.results[0][0].transcript;$('callStatus').textContent='শুনলাম: '+t;
@@ -379,21 +381,32 @@ imageData=c.toDataURL('image/jpeg',0.85);$('preview').src=imageData;$('preview')
 add('📸 ছবি তোলা হইছে, এখন দেখো চাপ দাও','bot');};
 $('file').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();
 r.onload=()=>{imageData=r.result;$('preview').src=imageData;$('preview').style.display='block';};r.readAsDataURL(f);};
-$('visionForm').onsubmit=async e=>{e.preventDefault();
+async function sendVision(e){if(e)e.preventDefault();
 if(!imageData){add('আগে ছবি তোলো বা আপলোড করো','bot');return;}
 const wait=add('👁️ ছবি দেখতেছি...','bot');
 try{const d=await post('/vision',{image:imageData,prompt:$('visionQ').value.trim()});
 wait.textContent=d.ok?d.text:('ভুল: '+(d.error||'দেখা গেল না'));if(d.ok)speak(d.text);}
-catch(err){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';}};
-$('browserForm').onsubmit=async e=>{e.preventDefault();const u=$('url').value.trim();if(!u)return;
+catch(err){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';}}
+$('visionForm').addEventListener('submit',sendVision);$('visionBtn').addEventListener('click',sendVision);
+async function sendBrowser(e){if(e)e.preventDefault();const u=$('url').value.trim();if(!u)return;
 const wait=add('🌐 খুলতেছি: '+u,'bot');
 try{const d=await post('/browser',{url:u});
 wait.textContent=d.ok?('📄 '+d.title+'\n'+d.url+'\n\n'+d.text.slice(0,800)):('ভুল: '+d.error);}
-catch(err){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';}};
-let since=0;const act=$('activity');act.textContent='';
-async function poll(){try{const r=await fetch('/activity?since='+since);const d=await r.json();
-for(const ev of d.events){since=Math.max(since,ev.id);const div=document.createElement('div');
-div.textContent=ev.time+'  '+ev.text;act.appendChild(div);}act.scrollTop=act.scrollHeight;}catch(e){}}
+catch(err){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';}}
+$('browserForm').addEventListener('submit',sendBrowser);$('browserBtn').addEventListener('click',sendBrowser);
+let since=0,polling=false,pollErr=false;const act=$('activity');act.textContent='';
+async function poll(){if(polling)return;polling=true;
+try{const r=await fetch('/activity?since='+since+'&_='+Date.now(),{cache:'no-store'});
+if(!r.ok)throw new Error('server '+r.status);const d=await r.json();
+if(typeof d.seq==='number'&&d.seq<since){since=0;act.textContent='';polling=false;return poll();}
+pollErr=false;
+for(const ev of (d.events||[])){since=Math.max(since,ev.id);const div=document.createElement('div');
+div.textContent=ev.time+'  '+ev.text;act.appendChild(div);}
+while(act.children.length>300)act.removeChild(act.firstChild);
+act.scrollTop=act.scrollHeight;}
+catch(e){if(!pollErr){pollErr=true;const div=document.createElement('div');
+div.textContent='⚠️ লাইভ log আসতেছে না, আবার চেষ্টা করতেছি...';act.appendChild(div);}}
+finally{polling=false;}}
 poll();setInterval(poll,1500);
 </script></main></body></html>
 """
@@ -404,6 +417,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 
@@ -419,7 +433,7 @@ class Handler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             try: since = int(qs.get("since", ["0"])[0])
             except Exception: since = 0
-            self._send(200, json.dumps({"ok": True, "events": activity_since(since)}, ensure_ascii=False))
+            self._send(200, json.dumps({"ok": True, "seq": _ACTIVITY_SEQ[0], "events": activity_since(since)}, ensure_ascii=False))
         else:
             self._send(404, json.dumps({"ok": False, "error": "not found"}))
 

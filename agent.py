@@ -84,7 +84,7 @@ PERSONA = ("তুমি SHA ALI Agent, Sha Ali ভাইয়ের নিজ�
  "সবসময় একই ভঙ্গিতে, সম্মান দিয়ে 'আপনি' বলে কথা বলবে। কখনো 'তুই', 'তুমি', 'তোর' বলবে না, "
  "ভঙ্গি বদলাবে না, উল্টাপাল্টা কথা বলবে না। আগের কথোপকথন মনে রেখে সেই অনুযায়ী উত্তর দেবে। "
  "ভাই বাংলা হরফে লিখলে সহজ সুন্দর বাংলায়, Banglish-এ লিখলে Banglish-এ (তবু আপনি-ভঙ্গিতে), "
- "English-এ লিখলে English-এ উত্তর দেবে। ছোট, সরাসরি, মুখে বলার মতো ১-৩ বাক্য। "
+ "English-এ লিখলে English-এ উত্তর দেবে। খুব ছোট, সরাসরি, মুখে বলার মতো মাত্র ১-২ বাক্য। "
  "কোনো ব্যাখ্যা, বিচার, model-এর নাম বা সূত্র লিখবে না।")
 
 def sanitize_persona(text):
@@ -98,15 +98,22 @@ def sanitize_persona(text):
     for pat,rep in reps: t=re.sub(pat,rep,t)
     return t
 
+def short_answer(text, max_sentences=2, max_chars=320):
+    t=clean_answer(text)
+    parts=re.findall(r"[^।.!?\n]+[।.!?]?", t)
+    parts=[x.strip() for x in parts if x.strip()]
+    if parts: t=" ".join(parts[:max_sentences])
+    return t[:max_chars].strip()
+
 def _clean_history(history):
     out=[]
     if isinstance(history,list):
-        for h in history[-10:]:
+        for h in history[-6:]:
             if isinstance(h,dict) and h.get("role") in ("user","assistant") and str(h.get("content","")).strip():
-                out.append({"role":h["role"],"content":str(h["content"])[:1000]})
+                out.append({"role":h["role"],"content":str(h["content"])[:500]})
     return out
 
-def _call(provider, prompt, system=None, timeout=12, max_keys=3, history=None):
+def _call(provider, prompt, system=None, timeout=6, max_keys=2, history=None, max_tokens=180):
     keys = keys_for(provider)
     if not keys:
         return {"ok": False, "provider": provider, "error": f"{provider} key নাই"}
@@ -115,7 +122,7 @@ def _call(provider, prompt, system=None, timeout=12, max_keys=3, history=None):
     for idx, key in enumerate(keys[:max_keys]):
         try:
             req = urllib.request.Request(cfg["base"].rstrip("/") + "/chat/completions",
-                data=json.dumps({"model": cfg["model"], "messages":
+                data=json.dumps({"model": cfg["model"], "max_tokens": max_tokens, "temperature": 0.4, "messages":
                     [{"role": "system", "content": system or PERSONA}]
                     + _clean_history(history)
                     + [{"role": "user", "content": prompt}]}).encode(),
@@ -294,51 +301,45 @@ def memory_context(n=5):
 # --- Ensemble: সব মস্তিষ্ক একসাথে (parallel), প্রথম ভালো উত্তর জেতে ---
 # আগে একটার পর একটা ডাকায় ৩x60s পর্যন্ত আটকে যেত। এখন: parallel + ছোট timeout,
 # প্রথম উত্তর এলে ছোট grace-এ আরেকটা এলে তবেই judge, না হলে প্রথমটাই ফেরত।
-def ensemble(prompt, total_timeout=18, grace=1.0, history=None):
-    providers = [p for p in ("gemini", "groq", "openrouter", "gemini_lite") if keys_for(p)]
-    if not providers:
-        return {"ok": False, "error": "ensemble: কোনো API key নাই"}
-    votes, start = [], time.time()
-    ex = ThreadPoolExecutor(max_workers=len(providers))
-    futs = {ex.submit(_call, p, prompt, timeout=12, max_keys=2, history=history) for p in providers}
-    try:
-        pending = set(futs)
-        while pending:
-            remaining = total_timeout - (time.time() - start)
-            if votes:
-                remaining = min(remaining, grace)
-            if remaining <= 0:
-                break
-            done, pending = wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
-            if not done:
-                break
-            for f in done:
-                try:
-                    r = f.result()
-                except Exception:
-                    continue
-                if r.get("ok") and str(r.get("text", "")).strip():
-                    votes.append(r)
-            if votes and len(votes) >= 2:
-                break
-    finally:
-        ex.shutdown(wait=False, cancel_futures=True)
-    if not votes:
-        return {"ok": False, "error": "ensemble: কোনো API সময়মতো উত্তর দেয় নাই, আবার চেষ্টা করো"}
-    if len(votes) == 1:
-        log_event(f"🏆 প্রথম উত্তর জিতলো: {votes[0]['provider']} ({time.time()-start:.1f}s)")
-        return {**votes[0], "text": clean_answer(votes[0]["text"]), "votes": 1, "voters": [votes[0]["provider"]]}
-    # ২+ উত্তর দ্রুত এসেছে - judge শুধু দ্রুত হলেই, না হলে সেরা ভোটটাই
-    listing = "\n\n".join(f"উত্তর {i+1}:\n{clean_answer(v['text'])}" for i, v in enumerate(votes))
-    judge = _call("gemini_lite" if keys_for("gemini_lite") else "gemini",
-                  f"নিচের উত্তরগুলো মিলিয়ে শুধু সেরা চূড়ান্ত উত্তরটা বাংলায় লিখো। কোনো ব্যাখ্যা, কারণ, বাছাইয়ের কথা বা নাম লিখবে না। শুধু উত্তরটাই:\n\n{listing}",
-                  system="শুধু চূড়ান্ত উত্তর লিখো। ব্যাখ্যা একদম না।", timeout=6, max_keys=1)
-    jt = clean_answer(judge.get("text","")) if judge.get("ok") else ""
-    # judge ব্যাখ্যা ফাঁস করলে বাতিল - সেরা ভোটটাই দাও
-    if jt and not any(x in jt.lower() for x in ("বিচারক","কারণ:","বেছে নিচ্ছি","নির্বাচিত","সেরা উত্তর")) and len(jt) <= 600:
-        return {**judge, "text": jt, "votes": len(votes), "voters": [v["provider"] for v in votes]}
-    best = max(votes, key=lambda v: len(clean_answer(v["text"])))
-    return {**best, "text": clean_answer(best["text"]), "votes": len(votes), "voters": [v["provider"] for v in votes]}
+def ensemble(prompt, total_timeout=8, grace=0, history=None, simple=True):
+    """Fast race: gemini_lite + groq একসাথে, প্রথম সঠিক উত্তরই জেতে।
+    Simple chat-এ judge নাই। দুটোই fail হলে তবেই openrouter/gemini fallback।"""
+    start=time.time()
+    def race(providers, timeout):
+        providers=[p for p in providers if keys_for(p)]
+        if not providers: return None
+        ex=ThreadPoolExecutor(max_workers=len(providers))
+        futs={ex.submit(_call,p,prompt,timeout=timeout,max_keys=2,history=history,
+                        max_tokens=180 if simple else 400) for p in providers}
+        try:
+            pending=set(futs)
+            while pending:
+                remaining=timeout-(time.time()-start) if providers==FAST else timeout
+                # race window measured from race start for fallback too
+                done,pending=wait(pending,timeout=max(0.1,min(timeout,total_timeout-(time.time()-start))),return_when=FIRST_COMPLETED)
+                if not done: break
+                for f in done:
+                    try: r=f.result()
+                    except Exception: continue
+                    if r.get("ok") and str(r.get("text","")).strip():
+                        return r
+                if time.time()-start>=total_timeout: break
+        finally:
+            ex.shutdown(wait=False,cancel_futures=True)
+        return None
+    FAST=("gemini_lite","groq")
+    if not any(keys_for(p) for p in FAST+("openrouter","gemini")):
+        return {"ok":False,"error":"ensemble: কোনো API key নাই"}
+    winner=race(FAST,6)
+    if winner is None and time.time()-start<total_timeout:
+        winner=race(("openrouter","gemini"),6)
+    if winner is None:
+        return {"ok":False,"error":"কোনো API সময়মতো উত্তর দেয় নাই, আবার চেষ্টা করো"}
+    text=short_answer(winner["text"]) if simple else clean_answer(winner["text"])
+    if not text:
+        return {"ok":False,"error":"উত্তর খালি আসছে, আবার চেষ্টা করো"}
+    log_event(f"🏆 দ্রুত উত্তর: {winner['provider']} ({time.time()-start:.1f}s)")
+    return {**winner,"text":text,"votes":1,"voters":[winner["provider"]]}
 
 # --- Planner + Executor + Checker + self-check retry ---
 def smart_task(task, max_retry=2):
@@ -404,7 +405,7 @@ def _public_url_ok(url):
             return False, "ভিতরের/private ঠিকানা খোলা যাবে না"
     return True, ""
 
-def browser_open(url):
+def browser_open(url, timeout=8):
     """Browser tool: URL খুলে title + লেখা এনে live log-এ দেখায়।"""
     url = str(url or "").strip()
     if url and "://" not in url:
@@ -416,7 +417,7 @@ def browser_open(url):
     log_event(f"🌐 Browser খুলতেছি: {url}")
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 SHA-ALI-Agent"})
-        with urllib.request.urlopen(req, timeout=15) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             final_url = r.geturl()
             ok2, err2 = _public_url_ok(final_url)
             if not ok2:
@@ -460,7 +461,7 @@ def needs_search(message):
     # শুধু স্পষ্ট তথ্য/search চাইলেই search - সাধারণ কথা/প্রশ্নে কখনো না
     return any(h in m for h in _STRONG_SEARCH)
 
-def web_search(query, max_results=6):
+def web_search(query, max_results=4):
     """DuckDuckGo Lite (free, no key) দিয়ে search করে title/link/snippet আনে।"""
     query = str(query).strip()[:200]
     log_event(f"🔎 নিজে search করতেছি: {query[:120]}")
@@ -469,8 +470,8 @@ def web_search(query, max_results=6):
             req = urllib.request.Request(base + urllib.parse.quote(query),
                 headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SHA-ALI-Agent",
                          "Accept-Language": "bn,en;q=0.8"})
-            with urllib.request.urlopen(req, timeout=15) as r:
-                page = r.read(512_000).decode("utf-8", "ignore")
+            with urllib.request.urlopen(req, timeout=6) as r:
+                page = r.read(256_000).decode("utf-8", "ignore")
         except Exception as e:
             log_event(f"⚠️ Search engine সাড়া দেয় নাই: {e}")
             continue
@@ -506,18 +507,18 @@ def search_and_answer(message, history=None):
     sources, fetched = [], 0
     for r in results:
         text = r["snippet"]
-        if fetched < 3:
-            page = browser_open(r["url"])
+        if fetched < 2:
+            page = browser_open(r["url"], timeout=5)
             if page.get("ok") and len(page.get("text", "")) > 200:
-                text = page["text"][:1500]; fetched += 1
+                text = page["text"][:1000]; fetched += 1
         sources.append(f"[{len(sources)+1}] {r['title']}\n{r['url']}\n{text}")
-        if len(sources) >= 5:
+        if len(sources) >= 3:
             break
     prompt = (f"প্রশ্ন: {message}\n\nনিচে ওয়েব থেকে নিজে খুঁজে আনা তথ্য:\n\n"
               + "\n\n".join(sources)
               + "\n\nএই তথ্যের ভিত্তিতে বাংলায় সঠিক উত্তর দাও। যা তথ্যে নাই তা বানিয়ে বলো না। "
                 "ছোট করে ২-৪ বাক্যে উত্তর দাও। শেষে 'সূত্র:' লিখে ব্যবহৃত লিঙ্কগুলো দাও।")
-    result = ensemble(prompt, history=history)
+    result = ensemble(prompt, history=history, simple=False, total_timeout=12)
     if result.get("ok"):
         result["text"] = clean_answer(result["text"], allow_sources=True)
         if "সূত্র" not in result["text"]:
@@ -726,28 +727,29 @@ function browserSpeak(text){try{const u=new SpeechSynthesisUtterance(text);u.lan
 const v=pickVoice();if(v)u.voice=v;u.pitch=1.08;
 u.onstart=()=>{ttsSpeaking=true;setState('speaking','● Speaking');};u.onend=speakDone;u.onerror=speakDone;
 speechSynthesis.speak(u);}catch(e){speakDone();}}
-async function speakOne(clean,seq){if(muted||seq!==speakSeq)return;
-try{const r=await fetch('/tts',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},
-body:JSON.stringify({text:clean,gender:voiceGender})});
+function fetchTts(clean,seq){return fetch('/tts',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({text:clean,gender:voiceGender})}).then(async r=>{
 const ct=r.headers.get('content-type')||'';
 if(!r.ok||!ct.includes('audio'))throw new Error('tts fallback');
-const blob=await r.blob();if(seq!==speakSeq||muted)return;
-await new Promise(resolve=>{ttsAudio=new Audio(URL.createObjectURL(blob));
-ttsAudio.onended=resolve;ttsAudio.onerror=()=>{browserSpeak(clean);resolve();};
-ttsAudio.play().catch(()=>{browserSpeak(clean);resolve();});});}
-catch(e){if(seq===speakSeq&&!muted)await new Promise(res=>{const old=speakDone;
-try{const u=new SpeechSynthesisUtterance(clean);u.lang='bn-BD';u.rate=1.03;
-const v=pickVoice();if(v)u.voice=v;u.pitch=1.08;
-u.onend=res;u.onerror=res;speechSynthesis.speak(u);}catch(_){res();}});}}
+return URL.createObjectURL(await r.blob());});}
+async function playTts(promise,clean,seq){if(muted||seq!==speakSeq)return;
+let url=null;try{url=await promise;}catch(e){}
+if(seq!==speakSeq||muted)return;
+if(!url){await new Promise(res=>{try{const u=new SpeechSynthesisUtterance(clean);u.lang='bn-BD';u.rate=1.03;
+const v=pickVoice();if(v)u.voice=v;u.pitch=1.08;u.onend=res;u.onerror=res;speechSynthesis.speak(u);}catch(_){res();}});return;}
+await new Promise(resolve=>{ttsAudio=new Audio(url);
+ttsAudio.onended=resolve;ttsAudio.onerror=resolve;
+ttsAudio.play().catch(()=>resolve());});}
 async function speak(text){if(muted||!text)return;const seq=++speakSeq;
 try{speechSynthesis.cancel();}catch(e){}
 if(ttsAudio){try{ttsAudio.pause();}catch(e){}ttsAudio=null;}
 const clean=String(text).replace(/https?:\/\/\S+/g,'').replace(/সূত্র\s*[:：][\s\S]*$/,'').replace(/\*\*/g,'').trim();
 if(!clean)return;ttsSpeaking=true;setState('speaking','● Speaking');
-// প্রথম ছোট বাক্যটা আগে বলা শুরু - পুরা audio-র জন্য অপেক্ষা না
 const parts=clean.match(/[^।.!?\n]+[।.!?]?/g).map(x=>x.trim()).filter(Boolean);
-const chunks=parts; // প্রতিটা বাক্য আলাদা করে সুন্দরভাবে বলবে
-for(let i=0;i<chunks.length;i++){if(seq!==speakSeq||muted)break;await speakOne(chunks[i],seq);if(i<chunks.length-1)await new Promise(r=>setTimeout(r,220));}
+const chunks=parts.slice(0,4);
+// সব chunk-এর TTS একসাথে prefetch - প্রথমটা বাজতে বাজতে বাকিগুলো তৈরি
+const prefetched=chunks.map(c=>fetchTts(c,seq));
+for(let i=0;i<chunks.length;i++){if(seq!==speakSeq||muted)break;await playTts(prefetched[i],chunks[i],seq);if(i<chunks.length-1)await new Promise(r=>setTimeout(r,120));}
 if(seq===speakSeq)speakDone();}
 let faceMode='female';localStorage.setItem('shaali_face_mode','female');
 function markFace(){document.body.dataset.face='female';}
@@ -795,7 +797,7 @@ else interim+=r[0].transcript;}
 const shown=(finalText+' '+interim).trim();
 if(shown)$('callStatus').textContent='👂 '+shown;
 clearTimeout(silenceTimer);
-if(finalText)silenceTimer=setTimeout(()=>handleFinal(finalText),900);};
+if(finalText)silenceTimer=setTimeout(()=>handleFinal(finalText),550);};
 rec.onerror=e=>{recRunning=false;
 if(e.error==='not-allowed'||e.error==='service-not-allowed'){
 $('callStatus').textContent='মাইক অনুমতি দিন ভাই, তারপর আবার Start চাপ দিন।';return;}
@@ -912,7 +914,7 @@ class Handler(BaseHTTPRequestHandler):
             prompt = str(payload.get("prompt", "")).strip() or "এই ছবিতে কি আছে বাংলায় বলো।"
             result = vision_ask(str(payload.get("image", "")), prompt)
             if result.get("ok"):
-                memory_save({"task": "ছবি: " + prompt, "ans": result.get("text", ""), "time": int(time.time())})
+                threading.Thread(target=memory_save,args=({"task":"ছবি: "+prompt,"ans":result.get("text",""),"time":int(time.time())},),daemon=True).start()
             return self._send(200, json.dumps(result, ensure_ascii=False))
         message = str(payload.get("message", "")).strip()
         history = _clean_history(payload.get("history"))
@@ -944,7 +946,7 @@ class Handler(BaseHTTPRequestHandler):
             result = ensemble(message, history=history)
         if result.get("ok"):
             log_event(f"🤖 উত্তর: {str(result.get('text',''))[:200]}")
-            memory_save({"task": message, "ans": result.get("text", ""), "time": int(time.time())})
+            threading.Thread(target=memory_save,args=({"task":message,"ans":result.get("text",""),"time":int(time.time())},),daemon=True).start()
         self._send(200, json.dumps(result, ensure_ascii=False))
 
     def log_message(self, fmt, *args):

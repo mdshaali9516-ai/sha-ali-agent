@@ -739,11 +739,6 @@ form,.row{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;align-items:center
 input[type=text]{flex:1;min-width:150px;padding:13px 16px;border-radius:999px;border:1px solid var(--line);background:rgba(5,10,36,.8);color:var(--ink);font-size:16px;outline:none}
 input[type=text]::placeholder{color:#7d93bd}
 input[type=text]:focus{border-color:var(--violet);box-shadow:0 0 0 3px rgba(124,58,237,.18)}
-#browserStage{position:relative;margin-top:10px}
-#agentCursor{position:absolute;left:12%;top:16%;width:26px;height:26px;z-index:5;pointer-events:none;transition:left .75s ease,top .75s ease;filter:drop-shadow(0 0 8px rgba(34,211,238,.95))}
-#agentCursor::before{content:"";position:absolute;inset:0;background:#67e8f9;clip-path:polygon(0 0,100% 55%,55% 62%,72% 100%,52% 100%,36% 66%,0 92%)}
-#agentCursor.clicking::after{content:"";position:absolute;left:-14px;top:-14px;width:52px;height:52px;border:3px solid #f0abfc;border-radius:50%;animation:cursorPulse .6s ease-out}
-@keyframes cursorPulse{from{transform:scale(.3);opacity:1}to{transform:scale(1.2);opacity:0}}
 #browserSteps{margin:10px 0 0;padding-left:22px;color:#c7d8f5;font-size:13px;line-height:1.8;max-height:150px;overflow:auto}
 #addrBar{display:flex;gap:8px;align-items:center;background:rgba(5,10,36,.85);border:1px solid var(--line);border-radius:999px;padding:9px 14px;font-size:13px;color:#a5c8f0;word-break:break-all}
 #controlBtn{margin-top:16px;padding:12px 22px;border-radius:999px;font-size:15px;font-weight:800;color:#fff;background:linear-gradient(135deg,#059669,#0891b2);border:1px solid rgba(255,255,255,.45);box-shadow:0 0 22px rgba(45,212,191,.55)}
@@ -790,15 +785,25 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   <p class="note" id="controlNote">OFF করলে আপনি control নেবেন, agent থেমে যাবে।</p>
  </div>
 </main>
-<section class="panel" id="browserPanel" style="display:none;max-width:680px;margin:16px auto 0"><h2>🌐 Agent-এর নিজের Browser</h2>
-  <div id="addrBar">🔒 <span id="addrText">about:blank</span></div>
+<section class="panel" id="browserPanel" style="max-width:680px;margin:16px auto 0"><h2>🌐 আপনার নিজের Browser — Extension</h2>
+  <div class="note" id="extStatus">Extension খুঁজতেছি...</div>
+  <div id="extInstall" style="display:none;text-align:left;margin-top:8px">
+   <p class="note">⚠️ Extension লাগানো নাই, তাই agent আপনার নিজের browser-এ ঢুকে কাজ করতে পারবে না। একবার install করলেই হবে:</p>
+   <ol class="note" style="line-height:1.9">
+    <li><a href="https://github.com/mdshaali9516-ai/sha-ali-agent" target="_blank" rel="noopener" style="color:#67e8f9;font-weight:700">Extension download করুন ↗</a> (sha-ali-agent-extension.zip) করে unzip করুন</li>
+    <li>Chrome-এ নতুন tab-এ লিখুন: <b>chrome://extensions</b></li>
+    <li>উপরে ডানদিকে <b>Developer mode</b> ON করুন</li>
+    <li><b>Load unpacked</b> চেপে unzip করা <b>extension</b> folder select করুন</li>
+    <li>এই পেজটা refresh করুন — উপরে ✅ আসবে</li>
+   </ol>
+   <p class="note">মোবাইলের Chrome-এ extension চলে না — PC/Laptop Chrome লাগবে।</p>
+  </div>
+  <div id="addrBar" style="margin-top:8px">🔒 <span id="addrText">about:blank</span></div>
   <div class="note" id="browserTitle" style="margin-top:8px"></div>
-  <div id="browserStage"><div id="agentCursor" aria-hidden="true"></div>
-  <iframe id="browserFrame" title="Agent browser" style="width:100%;height:360px;border:1px solid rgba(124,58,237,.25);border-radius:14px;background:#fff" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe></div>
   <ol id="browserSteps"></ol>
   <div class="row"><a id="browserLink" href="#" target="_blank" rel="noopener" style="color:#67e8f9;font-weight:700;text-shadow:0 0 10px rgba(34,211,238,.8)">নতুন ট্যাবে খুলুন ↗</a></div>
   <div class="note" id="browserNote"></div>
-  <div class="note" style="margin-top:8px">সত্যি কথা: এই পেজ থেকে আপনার নিজের logged-in Facebook/browser control করা যায় না। এটা agent-এর নিজের browser panel। আপনার browser-এ ঢুকে কাজ করতে পরে extension লাগবে।</div></section>
+  <div class="note" style="margin-top:8px">Extension ON থাকলে agent আপনার নিজের logged-in browser-এই mouse নিয়ে section by section কাজ করবে। Control OFF করলেই সাথে সাথে থামবে, mouse আপনার হাতে ফিরবে।</div></section>
 <details class="more">
  <summary>আরো অপশন ▾</summary>
  <section class="panel"><h2>কথা লিখে পাঠান</h2>
@@ -891,29 +896,36 @@ let agentControl=true,stepSeq=0,browserSeq=0;
 function browserStep(t){const li=document.createElement('li');li.textContent=t;
 const ol=$('browserSteps');ol.appendChild(li);while(ol.children.length>30)ol.removeChild(ol.firstChild);
 ol.scrollTop=ol.scrollHeight;}
-function moveCursor(x,y,click){const c=$('agentCursor');if(!agentControl){c.style.display='none';return;}
-c.style.display='block';c.style.left=x+'%';c.style.top=y+'%';
-if(click){c.classList.remove('clicking');void c.offsetWidth;
-setTimeout(()=>c.classList.add('clicking'),720);}}
+// --- Extension bridge: agent আপনার নিজের browser-এ কাজ করে ---
+let extCmdSeq=0;const extPending={};
+function extReady(){return !!document.documentElement.getAttribute('data-sha-ali-extension');}
+function updateExtUI(){const ok=extReady();
+$('extStatus').textContent=ok?'✅ Extension লাগানো আছে — agent আপনার নিজের browser-এ কাজ করতে পারবে।':'⚠️ Extension পাওয়া যায় নাই।';
+$('extInstall').style.display=ok?'none':'block';return ok;}
+function sendExtCommand(cmd){return new Promise(resolve=>{if(!extReady())return resolve({ok:false,error:'extension নাই'});
+const id=++extCmdSeq;extPending[id]=resolve;
+window.postMessage({type:'SHA_ALI_AGENT_COMMAND',id:id,cmd:cmd},'*');
+setTimeout(()=>{if(extPending[id]){delete extPending[id];resolve({ok:false,error:'extension উত্তর দেয় নাই'});}},20000);});}
+window.addEventListener('message',e=>{if(e.source!==window||!e.data)return;const d=e.data;
+if(d.type==='SHA_ALI_EXTENSION_READY')updateExtUI();
+else if(d.type==='SHA_ALI_AGENT_RESULT'&&extPending[d.id]){const r=extPending[d.id];delete extPending[d.id];r(d.result||{ok:false});}
+else if(d.type==='SHA_ALI_AGENT_STATUS'&&d.status)browserStep('Extension: '+d.status);});
+function pingExtension(){try{window.postMessage({type:'SHA_ALI_AGENT_PING'},'*');}catch(e){}updateExtUI();}
+pingExtension();setInterval(pingExtension,3000);
 function showBrowser(url,title,text){const panel=$('browserPanel');panel.style.display='block';
-const seq=++browserSeq;$('browserTitle').textContent=title||url;
-$('addrText').textContent=url;
+$('browserTitle').textContent=title||url;$('addrText').textContent=url;
 const a=$('browserLink');a.href=url;a.textContent='নতুন ট্যাবে খুলুন: '+url;
-$('browserNote').textContent='কোনো সাইট panel-এ না খুললে (Facebook/YouTube আটকায়) উপরের লিঙ্কে চাপ দিন — নতুন ট্যাবে খুলবে। '+(text?String(text).slice(0,200):'');
 browserStep('নির্দেশ পেলাম: '+(title||url)+' খুলতে হবে');
-moveCursor(18,4,false);
-setTimeout(()=>{if(seq!==browserSeq||!agentControl)return;
-browserStep('Address bar-এ লিঙ্ক বসালাম: '+url);moveCursor(46,4,true);},800);
-setTimeout(()=>{if(seq!==browserSeq||!agentControl)return;
-browserStep('Page load হচ্ছে...');$('browserFrame').src=url;moveCursor(50,46,false);},1700);
-setTimeout(()=>{if(seq!==browserSeq||!agentControl)return;
-browserStep('খোলা শেষ। পরের নির্দেশ বলুন, serial অনুযায়ী কাজ করবো।');moveCursor(68,62,true);},2700);
+if(extReady()){$('browserNote').textContent='আপনার নিজের browser-এ খুলতেছি, mouse ওখানেই দেখবেন। '+(text?String(text).slice(0,200):'');
+browserStep('Extension দিয়ে আপনার browser-এ পাঠালাম: '+url);}
+else{$('browserNote').textContent='Extension নাই বলে শুধু নতুন ট্যাবে খুললাম। নিজের browser-এ কাজ করাতে উপরের নিয়মে extension install করুন।';
+browserStep('⚠️ Extension নাই — install করলে আপনার browser-এই কাজ করবো।');}
 panel.scrollIntoView({behavior:'smooth',block:'nearest'});}
 function setAgentControl(on){agentControl=on;const b=$('controlBtn');
 b.classList.toggle('off',!on);b.setAttribute('aria-pressed',String(on));
 b.textContent=on?'🤖 Agent Control: ON — agent নিজে কাজ করবে':'✋ Agent Control: OFF — আপনি control-এ আছেন';
 $('controlNote').textContent=on?'OFF করলে আপনি control নেবেন, agent থেমে যাবে।':'Agent থেমে আছে। ON করলেই আবার নিজে কাজ শুরু করবে।';
-$('agentCursor').style.display=on?'block':'none';
+try{window.postMessage({type:'SHA_ALI_AGENT_CONTROL',on:on},'*');}catch(e){}
 if(!on){browserSeq++;speakSeq++;ttsSpeaking=false;
 try{stopSegment();}catch(e){}try{speechSynthesis.cancel();}catch(e){}
 if(ttsAudio){try{ttsAudio.pause();}catch(e){}}
@@ -936,13 +948,13 @@ if((low.includes('ব্রাউজার')||low.includes('browser'))&&openW.so
 return null;}
 async function ask(m,say){add(m,'me');const wait=add('ভাবতেছি...','bot');setState('thinking','● Thinking');
 const urlM=String(m).match(/https?:\/\/\S+|(?:www\.)?[\w-]+\.(?:com|net|org|io|app|bd|ai|co)(?:\/\S*)?/i);
-let preTab=null,openedUrl=null;const act=agentControl?detectActionJS(m):null;
+let preTab=null,openedUrl=null,extSentUrl=null;const act=agentControl?detectActionJS(m):null;
 if(!agentControl&&(detectActionJS(m)||urlM)){wait.textContent='✋ Agent Control OFF আছে — আপনি control-এ আছেন। কাজ করাতে উপরের বাটনে ON করুন।';setState('idle','● Standby');return wait.textContent;}
-if(act){try{const w=window.open(act.url,'_blank','noopener');if(w)openedUrl=act.url;}catch(e){}}
+if(act){if(extReady()){extSentUrl=act.url;sendExtCommand({action:'open',url:act.url}).then(r=>browserStep(r&&r.ok?'✅ আপনার browser-এ খোলা শেষ: '+act.url:'⚠️ Extension পারে নাই: '+((r&&r.error)||'')));openedUrl=act.url;}else{try{const w=window.open(act.url,'_blank','noopener');if(w)openedUrl=act.url;}catch(e){}}}
 else if(urlM){try{preTab=window.open('about:blank','_blank');}catch(e){}}
 try{const d=await post('/chat',{message:m,history:history});const t=d.ok?d.text:('ভুল: '+(d.error||'উত্তর আসে নাই'));wait.textContent=t;
 if(d.ok){history.push({role:'user',content:m},{role:'assistant',content:t});history=history.slice(-20);}
-if(d.open_url&&agentControl){if(d.open_url!==openedUrl){if(preTab&&!preTab.closed){try{preTab.location=d.open_url;}catch(e){}}else{try{window.open(d.open_url,'_blank','noopener');}catch(e){}}}
+if(d.open_url&&agentControl){if(d.open_url!==openedUrl&&d.open_url!==extSentUrl){if(extReady()){sendExtCommand({action:'open',url:d.open_url});}else if(preTab&&!preTab.closed){try{preTab.location=d.open_url;}catch(e){}}else{try{window.open(d.open_url,'_blank','noopener');}catch(e){}}}
 showBrowser(d.open_url,d.title,t);}else if(preTab&&!preTab.closed){try{preTab.close();}catch(e){}}
 setState(calling&&!muted?'listening':'idle',calling&&!muted?'● Listening':'● Standby');
 if(say&&d.ok)speak(t);return t;}
@@ -1081,7 +1093,8 @@ catch(err){wait.textContent='ভুল: সার্ভারে পৌঁছা
 $('visionForm').addEventListener('submit',sendVision);$('visionBtn').addEventListener('click',sendVision);
 async function sendBrowser(e){if(e)e.preventDefault();const u=$('url').value.trim();if(!u)return;
 const full=/^https?:\/\//i.test(u)?u:'https://'+u;let preTab=null;
-try{preTab=window.open('about:blank','_blank');}catch(_){}
+if(extReady()&&agentControl)sendExtCommand({action:'open',url:full});
+else{try{preTab=window.open('about:blank','_blank');}catch(_){}}
 const wait=add('🌐 খুলতেছি: '+u,'bot');setState('thinking','● Thinking');
 try{const d=await post('/browser',{url:u});
 wait.textContent=d.ok?('📄 '+d.title+'\n'+d.url+'\n\n'+d.text.slice(0,800)):('ভুল: '+d.error);
@@ -1123,7 +1136,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, HOME_HTML, "text/html; charset=utf-8")
         elif path == "/health":
             self._send(200, json.dumps({"ok": True, "agent": "SHA ALI Agent",
-                "features": ["call-voice-in-out", "microsoft-voice", "gemini-tts", "face-modes", "camera", "vision", "browser", "web-search", "live-activity", "tools", "continuous-listening", "conversation-memory", "browser-preview", "strong-hearing", "groq-whisper", "whisper-primary", "agent-browser", "control-toggle"],
+                "features": ["call-voice-in-out", "microsoft-voice", "gemini-tts", "face-modes", "camera", "vision", "browser", "web-search", "live-activity", "tools", "continuous-listening", "conversation-memory", "strong-hearing", "groq-whisper", "whisper-primary", "extension-bridge", "control-toggle"],
                 "keys": {p: len(keys_for(p)) for p in ("gemini", "groq", "openrouter")}}))
         elif path == "/activity":
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)

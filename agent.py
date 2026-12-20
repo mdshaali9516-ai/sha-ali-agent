@@ -398,6 +398,10 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
    <button type="button" id="stopBtn" class="red" disabled>■ Terminate</button>
    <button type="button" id="speakTest">🔊 স্পিকার টেস্ট</button>
   </div>
+  <div class="controls" aria-label="ভয়েস বাছাই">
+   <button type="button" id="voiceMale">🧔 ছেলে ভয়েস</button>
+   <button type="button" id="voiceFemale">👩 মেয়ে ভয়েস</button>
+  </div>
   <h2 style="text-align:left;margin-top:18px">◈ Live Transcript</h2>
   <div id="log"><div class="msg bot">আসসালামু আলাইকুম ভাই! আমি SHA ALI. কি কাজ করতে হবে বলো। লিঙ্ক দিলে খুলে দেখবো।</div></div>
   <form id="f" onsubmit="return false"><input type="text" id="q" placeholder="এখানে লিখো... বা লিঙ্ক দাও" autocomplete="off">
@@ -420,16 +424,31 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 const $=id=>document.getElementById(id);const log=$('log');
 function setState(s,label){document.body.dataset.state=s;if(label)$('stateLabel').textContent=label;}
 window.addEventListener('error',e=>{try{const a=$('activity');if(a)a.textContent='JS ভুল: '+(e.message||e.type);}catch(_){}});
-function tickClock(){const d=new Date();$('clock').textContent=d.toLocaleTimeString('en-GB');
-$('dateLine').textContent=d.toLocaleDateString('bn-BD',{weekday:'long',day:'numeric',month:'long',year:'numeric'});}
+function tickClock(){const d=new Date();$('clock').textContent=d.toLocaleTimeString('en-GB',{timeZone:'Asia/Dhaka'});
+$('dateLine').textContent=d.toLocaleDateString('bn-BD',{timeZone:'Asia/Dhaka',weekday:'long',day:'numeric',month:'long',year:'numeric'});}
 tickClock();setInterval(tickClock,1000);
 function add(t,c){const d=document.createElement('div');d.className='msg '+c;d.textContent=t;log.appendChild(d);log.scrollTop=log.scrollHeight;return d;}
 async function post(path,body){const r=await fetch(path,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok&&r.status>=500)throw new Error('server '+r.status);return r.json();}
 let muted=false,calling=false;
+let voiceGender=localStorage.getItem('shaali_voice_gender')||'male';
+const FEMALE_HINTS=['female','woman','zira','samantha','karen','moira','fiona','veena','lekha','priya','ananya','tania','ruma','shirin','google हिन्दी','microsoft heera','microsoft kalpana','microsoft swara'];
+const MALE_HINTS=['male','man','david','daniel','alex','fred','rishi','hemant','ravi','arjun','rahim','karim','microsoft ravi','microsoft hemant','microsoft prabhat'];
+function pickVoice(){const voices=speechSynthesis.getVoices();if(!voices.length)return null;
+const bn=voices.filter(v=>v.lang&&v.lang.toLowerCase().startsWith('bn'));
+const pool=bn.length?bn:voices;const hints=voiceGender==='female'?FEMALE_HINTS:MALE_HINTS;
+return pool.find(v=>hints.some(h=>v.name.toLowerCase().includes(h)))||bn[0]||pool[0]||null;}
+function markVoice(){$('voiceMale').classList.toggle('primary',voiceGender==='male');
+$('voiceFemale').classList.toggle('primary',voiceGender==='female');}
+function setVoiceGender(g){voiceGender=g;localStorage.setItem('shaali_voice_gender',g);markVoice();
+speak(g==='female'?'আসসালামু আলাইকুম ভাই, আমি SHA ALI, মেয়ে ভয়েস চালু হইলো।':'আসসালামু আলাইকুম ভাই, আমি SHA ALI, ছেলে ভয়েস চালু হইলো।');}
 function speak(text){if(muted)return;try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(text);u.lang='bn-BD';u.rate=1.1;
-const v=speechSynthesis.getVoices().find(v=>v.lang&&v.lang.startsWith('bn'));if(v)u.voice=v;
+const v=pickVoice();if(v)u.voice=v;
+u.pitch=voiceGender==='female'?1.25:0.85;
 u.onstart=()=>setState('speaking','● Speaking');u.onend=()=>setState(calling?'listening':'idle',calling?'● Listening':'● Standby');
 speechSynthesis.speak(u);}catch(e){}}
+markVoice();if(speechSynthesis.onvoiceschanged!==undefined)speechSynthesis.onvoiceschanged=()=>{};
+$('voiceMale').onclick=()=>setVoiceGender('male');
+$('voiceFemale').onclick=()=>setVoiceGender('female');
 $('speakTest').onclick=()=>speak('আসসালামু আলাইকুম ভাই, আমি SHA ALI, শুনতে পাচ্ছো?');
 async function ask(m,say){add(m,'me');const wait=add('ভাবতেছি...','bot');setState('thinking','● Thinking');
 try{const d=await post('/chat',{message:m});const t=d.ok?d.text:('ভুল: '+(d.error||'উত্তর আসে নাই'));wait.textContent=t;

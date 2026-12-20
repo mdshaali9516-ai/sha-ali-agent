@@ -276,6 +276,94 @@ def browser_open(url):
         log_event(f"❌ Browser খুলল না: {e}")
         return {"ok": False, "error": f"Browser খুলল না: {e}", "url": url}
 
+
+# --- Web search: নিজে নিজে তথ্য বের করে (free, key লাগে না) ---
+_SEARCH_HINTS = ("খবর", "নিউজ", "news", "আজকের", "আজ", "এখন", "সর্বশেষ", "latest",
+    "দাম", "price", "কত টাকা", "আবহাওয়া", "weather", "search", "খুঁজ", "তথ্য",
+    "জানতে চাই", "বের করো", "খুঁজে দাও", "score", "স্কোর", "খেলা", "নির্বাচন",
+    "সরকার", "ডলার", "সোনার", "ভর্তি", "রেজাল্ট", "result", "চাকরি", "job")
+_QUESTION_HINTS = ("কি ", "কী ", "কে ", "কবে", "কোথায়", "কত", "কেন", "কিভাবে", "কীভাবে",
+    "কার", "কোন", "what", "who", "when", "where", "how much", "how many", "why")
+_SELF_HINTS = ("তুমি কে", "তোমার নাম", "তুমি কি পারো", "তুমি কী পারো", "আসসালামু",
+    "হ্যালো", "hello", "hi ", "কেমন আছো", "ধন্যবাদ", "thanks")
+
+def needs_search(message):
+    m = " " + str(message).lower().strip() + " "
+    if any(h in m for h in _SELF_HINTS):
+        return False
+    if any(h in m for h in _SEARCH_HINTS):
+        return True
+    return any(h in m for h in _QUESTION_HINTS) and len(m.strip()) >= 12
+
+def web_search(query, max_results=6):
+    """DuckDuckGo Lite (free, no key) দিয়ে search করে title/link/snippet আনে।"""
+    query = str(query).strip()[:200]
+    log_event(f"🔎 নিজে search করতেছি: {query[:120]}")
+    for base in ("https://lite.duckduckgo.com/lite/?q=", "https://html.duckduckgo.com/html/?q="):
+        try:
+            req = urllib.request.Request(base + urllib.parse.quote(query),
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SHA-ALI-Agent",
+                         "Accept-Language": "bn,en;q=0.8"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                page = r.read(512_000).decode("utf-8", "ignore")
+        except Exception as e:
+            log_event(f"⚠️ Search engine সাড়া দেয় নাই: {e}")
+            continue
+        links = re.findall(r'href=[\'"](//duckduckgo\.com/l/\?uddg=[^\'"]+)[\'"][^>]*>(.*?)</a>', page, re.S)
+        snippets = re.findall(r'class=[\'"]result-snippet[\'"][^>]*>(.*?)</td>', page, re.S)
+        if not snippets:
+            snippets = re.findall(r'class=[\'"]result__snippet[\'"][^>]*>(.*?)</a>', page, re.S)
+        results, seen = [], set()
+        for i, (href, title) in enumerate(links):
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse("https:" + html_lib.unescape(href)).query)
+            url = (qs.get("uddg") or [""])[0]
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            clean = lambda t: re.sub(r"\s+", " ", html_lib.unescape(re.sub(r"<[^>]+>", " ", t))).strip()
+            results.append({"title": clean(title), "url": url,
+                            "snippet": clean(snippets[i]) if i < len(snippets) else ""})
+            if len(results) >= max_results:
+                break
+        if results:
+            log_event(f"🔎 {len(results)}টা ফলাফল পাইছি")
+            for r in results[:3]:
+                log_event(f"📌 {r['title'][:100]}")
+            return results
+    log_event("❌ Search-এ কিছু পাওয়া যায় নাই")
+    return []
+
+def search_and_answer(message):
+    """Search -> সেরা পেজ খুলে পড়ে -> মস্তিষ্ককে দিয়ে সূত্রসহ উত্তর।"""
+    results = web_search(message)
+    if not results:
+        return None
+    sources, fetched = [], 0
+    for r in results:
+        text = r["snippet"]
+        if fetched < 3:
+            page = browser_open(r["url"])
+            if page.get("ok") and len(page.get("text", "")) > 200:
+                text = page["text"][:1500]; fetched += 1
+        sources.append(f"[{len(sources)+1}] {r['title']}\n{r['url']}\n{text}")
+        if len(sources) >= 5:
+            break
+    prompt = (f"প্রশ্ন: {message}\n\nনিচে ওয়েব থেকে নিজে খুঁজে আনা তথ্য:\n\n"
+              + "\n\n".join(sources)
+              + "\n\nএই তথ্যের ভিত্তিতে বাংলায় সঠিক উত্তর দাও। যা তথ্যে নাই তা বানিয়ে বলো না। "
+                "শেষে 'সূত্র:' লিখে ব্যবহৃত লিঙ্কগুলো দাও।")
+    result = ensemble(prompt)
+    if result.get("ok"):
+        if "সূত্র" not in result["text"]:
+            result["text"] += "\n\nসূত্র:\n" + "\n".join(
+                f"{i+1}. {r['title']} — {r['url']}" for i, r in enumerate(results[:3]))
+        result["sources"] = results[:3]
+        return result
+    # মস্তিষ্ক না পারলেও খুঁজে আনা তথ্য সরাসরি দাও
+    return {"ok": True, "text": "🔎 খুঁজে পাইছি:\n\n" + "\n\n".join(
+        f"{i+1}. {r['title']}\n{r['snippet']}\n{r['url']}" for i, r in enumerate(results[:5])),
+        "sources": results[:5]}
+
 def browser_task(url):
     return browser_open(url)
 
@@ -378,7 +466,7 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
    <div class="headline"><b>🦶 পা</b> — sheet ধরে অফলাইনেও কাজ চলে</div>
   </section>
   <section class="panel"><h2>◈ Tools</h2><div class="tools">
-   <div class="tool"><b>✋ Browser</b><span>লিঙ্ক খুলে title + লেখা আনে</span></div>
+   <div class="tool"><b>🔎 Search + Browser</b><span>নিজে খুঁজে তথ্য আনে, লিঙ্ক খুলে পড়ে</span></div>
    <div class="tool"><b>👁️ Vision</b><span>ছবি দেখে বর্ণনা দেয়</span></div>
    <div class="tool"><b>👂 কান</b><span>মাইকে বাংলা শোনে</span></div>
    <div class="tool"><b>👄 মুখ</b><span>স্পিকারে উত্তর বলে</span></div>
@@ -531,7 +619,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, HOME_HTML, "text/html; charset=utf-8")
         elif path == "/health":
             self._send(200, json.dumps({"ok": True, "agent": "SHA ALI Agent",
-                "features": ["call-voice-in-out", "camera", "vision", "browser", "live-activity", "tools"],
+                "features": ["call-voice-in-out", "camera", "vision", "browser", "web-search", "live-activity", "tools"],
                 "keys": {p: len(keys_for(p)) for p in ("gemini", "groq", "openrouter")}}))
         elif path == "/activity":
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -542,7 +630,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, json.dumps({"ok": False, "error": "not found"}))
 
     def do_POST(self):
-        if self.path not in ("/chat", "/browser", "/vision"):
+        if self.path not in ("/chat", "/browser", "/vision", "/search"):
             return self._send(404, json.dumps({"ok": False, "error": "not found"}))
         limit = 7_000_000 if self.path == "/vision" else 20000
         try:
@@ -550,6 +638,11 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length) or b"{}")
         except Exception:
             return self._send(400, json.dumps({"ok": False, "error": "ভুল request"}))
+        if self.path == "/search":
+            q = str(payload.get("query", "")).strip()
+            if not q:
+                return self._send(400, json.dumps({"ok": False, "error": "query খালি"}))
+            return self._send(200, json.dumps({"ok": True, "results": web_search(q)}, ensure_ascii=False))
         if self.path == "/browser":
             return self._send(200, json.dumps(browser_open(payload.get("url", "")), ensure_ascii=False))
         if self.path == "/vision":
@@ -563,12 +656,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(400, json.dumps({"ok": False, "error": "message খালি"}))
         log_event(f"💬 তুমি বললা: {message[:200]}")
         url_m = re.search(r"https?://\S+|(?:www\.)?[\w-]+\.(?:com|net|org|io|app|bd|ai|co)(?:/\S*)?", message)
-        if url_m and (len(message) < 200):
+        if url_m and (len(message) < 300):
             page = browser_open(url_m.group(0))
             if page.get("ok"):
-                result = {"ok": True, "text": f"📄 {page['title']}\n{page['url']}\n\n{page['text'][:1200]}"}
+                rest = message.replace(url_m.group(0), "").strip()
+                if len(rest) >= 8:
+                    result = ensemble(f"ওয়েবপেজ: {page['title']} ({page['url']})\n{page['text'][:2500]}\n\nপ্রশ্ন: {rest}\nবাংলায় উত্তর দাও, শেষে সূত্র: {page['url']}")
+                    if not result.get("ok"):
+                        result = {"ok": True, "text": f"📄 {page['title']}\n{page['url']}\n\n{page['text'][:1200]}"}
+                else:
+                    result = {"ok": True, "text": f"📄 {page['title']}\n{page['url']}\n\n{page['text'][:1200]}"}
             else:
                 result = page
+        elif needs_search(message):
+            result = search_and_answer(message) or ensemble(message)
         else:
             result = ensemble(message)
         if result.get("ok"):

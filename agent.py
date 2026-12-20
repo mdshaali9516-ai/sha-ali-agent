@@ -78,9 +78,35 @@ def clean_answer(text, allow_sources=False):
     t=t.replace("**","").replace("__","")
     t=re.sub(r"^#{1,6}\s*","",t,flags=re.M)
     t=re.sub(r"\n{3,}","\n\n",t).strip()
+    return sanitize_persona(t)
+
+PERSONA = ("তুমি SHA ALI Agent, Sha Ali ভাইয়ের নিজের পেশাদার সহকারী। "
+ "সবসময় একই ভঙ্গিতে, সম্মান দিয়ে 'আপনি' বলে কথা বলবে। কখনো 'তুই', 'তুমি', 'তোর' বলবে না, "
+ "ভঙ্গি বদলাবে না, উল্টাপাল্টা কথা বলবে না। আগের কথোপকথন মনে রেখে সেই অনুযায়ী উত্তর দেবে। "
+ "ভাই বাংলা হরফে লিখলে সহজ সুন্দর বাংলায়, Banglish-এ লিখলে Banglish-এ (তবু আপনি-ভঙ্গিতে), "
+ "English-এ লিখলে English-এ উত্তর দেবে। ছোট, সরাসরি, মুখে বলার মতো ১-৩ বাক্য। "
+ "কোনো ব্যাখ্যা, বিচার, model-এর নাম বা সূত্র লিখবে না।")
+
+def sanitize_persona(text):
+    """ভুল করে তুই/তুমি এলে আপনি বানিয়ে দেয় - ভঙ্গি সবসময় এক।"""
+    t=str(text or "")
+    reps=[(r"তুই","আপনি"),(r"তুমি","আপনি"),(r"তোর","আপনার"),
+          (r"তোমার","আপনার"),(r"তোকে","আপনাকে"),(r"তোমাকে","আপনাকে"),
+          (r"করিস","করেন"),(r"বলিস","বলেন"),(r"দেখিস","দেখেন"),
+          (r"শুনিস","শোনেন"),(r"বলো","বলুন"),(r"করো","করুন"),
+          (r"দাও","দিন"),(r"দেখো","দেখুন"),(r"শোনো","শুনুন")]
+    for pat,rep in reps: t=re.sub(pat,rep,t)
     return t
 
-def _call(provider, prompt, system="তুমি SHA ALI Agent, ভাইয়ের নিজের সহকারী। ভাই যেভাবে কথা বলে ঠিক সেইভাবে উত্তর দাও: সে বাংলা হরফে লিখলে সহজ বাংলায়, Banglish/Roman বাংলায় লিখলে Banglish-এ, English-এ লিখলে English-এ। ছোট, সরাসরি, মুখে বলার মতো ১-৩ বাক্য। formal বইয়ের ভাষা না, বন্ধুর মতো স্বাভাবিক। কোনো ব্যাখ্যা, বিচার, model-এর নাম বা সূত্র লিখবে না।", timeout=12, max_keys=3):
+def _clean_history(history):
+    out=[]
+    if isinstance(history,list):
+        for h in history[-10:]:
+            if isinstance(h,dict) and h.get("role") in ("user","assistant") and str(h.get("content","")).strip():
+                out.append({"role":h["role"],"content":str(h["content"])[:1000]})
+    return out
+
+def _call(provider, prompt, system=None, timeout=12, max_keys=3, history=None):
     keys = keys_for(provider)
     if not keys:
         return {"ok": False, "provider": provider, "error": f"{provider} key নাই"}
@@ -89,9 +115,10 @@ def _call(provider, prompt, system="তুমি SHA ALI Agent, ভাইয়�
     for idx, key in enumerate(keys[:max_keys]):
         try:
             req = urllib.request.Request(cfg["base"].rstrip("/") + "/chat/completions",
-                data=json.dumps({"model": cfg["model"], "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": prompt}]}).encode(),
+                data=json.dumps({"model": cfg["model"], "messages":
+                    [{"role": "system", "content": system or PERSONA}]
+                    + _clean_history(history)
+                    + [{"role": "user", "content": prompt}]}).encode(),
                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 data = json.loads(r.read())
@@ -125,7 +152,7 @@ def tts_edge(text, gender="male"):
     voice = EDGE_VOICES.get(gender, EDGE_VOICES["male"])
     async def _run():
         data = b""
-        async for chunk in edge_tts.Communicate(clean, voice).stream():
+        async for chunk in edge_tts.Communicate(clean, voice, rate='+15%').stream():
             if chunk["type"] == "audio":
                 data += chunk["data"]
         return data
@@ -175,7 +202,7 @@ def tts_gemini(text, gender="male"):
     if not keys:
         return None, "Gemini key নাই"
     voice = TTS_VOICES.get(gender, TTS_VOICES["male"])
-    style = ("Warm, professional, natural Bangladeshi Bangla voice. "
+    style = ("Warm, professional, natural Bangladeshi Bangla voice, speak a little faster than normal, smoothly. "
              "Speak smoothly like a helpful friend, not robotic. Say exactly: ")
     if re.search(r"[A-Za-z]{3,}", clean) and not re.search(r"[\u0980-\u09FF]", clean):
         style = "Warm, professional, natural voice. Speak smoothly like a helpful friend. Say exactly: "
@@ -264,13 +291,13 @@ def memory_context(n=5):
 # --- Ensemble: সব মস্তিষ্ক একসাথে (parallel), প্রথম ভালো উত্তর জেতে ---
 # আগে একটার পর একটা ডাকায় ৩x60s পর্যন্ত আটকে যেত। এখন: parallel + ছোট timeout,
 # প্রথম উত্তর এলে ছোট grace-এ আরেকটা এলে তবেই judge, না হলে প্রথমটাই ফেরত।
-def ensemble(prompt, total_timeout=18, grace=1.0):
+def ensemble(prompt, total_timeout=18, grace=1.0, history=None):
     providers = [p for p in ("gemini", "groq", "openrouter", "gemini_lite") if keys_for(p)]
     if not providers:
         return {"ok": False, "error": "ensemble: কোনো API key নাই"}
     votes, start = [], time.time()
     ex = ThreadPoolExecutor(max_workers=len(providers))
-    futs = {ex.submit(_call, p, prompt, timeout=12, max_keys=2) for p in providers}
+    futs = {ex.submit(_call, p, prompt, timeout=12, max_keys=2, history=history) for p in providers}
     try:
         pending = set(futs)
         while pending:
@@ -468,7 +495,7 @@ def web_search(query, max_results=6):
     log_event("❌ Search-এ কিছু পাওয়া যায় নাই")
     return []
 
-def search_and_answer(message):
+def search_and_answer(message, history=None):
     """Search -> সেরা পেজ খুলে পড়ে -> মস্তিষ্ককে দিয়ে সূত্রসহ উত্তর।"""
     results = web_search(message)
     if not results:
@@ -487,7 +514,7 @@ def search_and_answer(message):
               + "\n\n".join(sources)
               + "\n\nএই তথ্যের ভিত্তিতে বাংলায় সঠিক উত্তর দাও। যা তথ্যে নাই তা বানিয়ে বলো না। "
                 "ছোট করে ২-৪ বাক্যে উত্তর দাও। শেষে 'সূত্র:' লিখে ব্যবহৃত লিঙ্কগুলো দাও।")
-    result = ensemble(prompt)
+    result = ensemble(prompt, history=history)
     if result.get("ok"):
         result["text"] = clean_answer(result["text"], allow_sources=True)
         if "সূত্র" not in result["text"]:
@@ -648,7 +675,7 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 <circle cx="100" cy="66" r="4" fill="#fde68a"/>
 </svg></div>
   <div class="state" id="stateLabel">● Standby</div>
-  <p class="status" id="callStatus">Start চাপ দিলে মাইকে কথা বলবা, আমি শুনে মুখে উত্তর দেবো।</p>
+  <p class="status" id="callStatus">Start চাপ দিলে মাইকে কথা বলুন, আমি শুনে মুখে উত্তর দেবো।</p>
   <div class="controls">
    <button type="button" id="callBtn" class="primary">▶ Start</button>
    <button type="button" id="muteBtn" disabled>🔇 Mute</button>
@@ -665,7 +692,7 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
    <button type="button" id="faceFemale">👩 মেয়ে মুখ</button>
   </div>
   <h2 style="text-align:left;margin-top:18px">◈ Live Transcript</h2>
-  <div id="log"><div class="msg bot">আসসালামু আলাইকুম ভাই! আমি SHA ALI. কি কাজ করতে হবে বলো। লিঙ্ক দিলে খুলে দেখবো।</div></div>
+  <div id="log"><div class="msg bot">আসসালামু আলাইকুম ভাই! আমি SHA ALI. কি কাজ করতে হবে বলুন। লিঙ্ক দিলে খুলে দেখাবো।</div></div>
   <form id="f" onsubmit="return false"><input type="text" id="q" placeholder="এখানে লিখো... বা লিঙ্ক দাও" autocomplete="off">
   <button id="b" type="button" class="primary">পাঠাও</button></form>
  </main>
@@ -679,6 +706,11 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
    <form id="visionForm" onsubmit="return false"><input type="text" id="visionQ" placeholder="ছবি নিয়ে কি জানতে চাও?">
    <button type="button" id="visionBtn">👁️ দেখো</button></form>
   </section>
+  <section class="panel" id="browserPanel" style="display:none"><h2>🌐 Browser Preview</h2>
+   <div class="note" id="browserTitle"></div>
+   <iframe id="browserFrame" title="Browser preview" style="width:100%;height:320px;border:1px solid rgba(56,189,248,.3);border-radius:12px;background:#fff;margin-top:8px" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
+   <div class="row"><a id="browserLink" href="#" target="_blank" rel="noopener" style="color:#67e8f9">নতুন ট্যাবে খুলুন ↗</a></div>
+   <div class="note" id="browserNote"></div></section>
   <section class="panel"><h2>🔴 Live Activity</h2><div id="activity">লোড হচ্ছে...</div></section>
  </aside>
 </div>
@@ -705,24 +737,36 @@ function setVoiceGender(g){voiceGender=g;localStorage.setItem('shaali_voice_gend
 speak(g==='female'?'আসসালামু আলাইকুম ভাই, আমি SHA ALI, মেয়ে ভয়েস চালু হইলো।':'আসসালামু আলাইকুম ভাই, আমি SHA ALI, ছেলে ভয়েস চালু হইলো।');}
 let ttsAudio=null,ttsSpeaking=false,speakSeq=0;
 function speakDone(){ttsSpeaking=false;setState(calling&&!muted?'listening':'idle',calling&&!muted?'● Listening':'● Standby');}
-function browserSpeak(text){try{const u=new SpeechSynthesisUtterance(text);u.lang='bn-BD';u.rate=1.05;
+function browserSpeak(text){try{const u=new SpeechSynthesisUtterance(text);u.lang='bn-BD';u.rate=1.18;
 const v=pickVoice();if(v)u.voice=v;u.pitch=voiceGender==='female'?1.15:0.92;
 u.onstart=()=>{ttsSpeaking=true;setState('speaking','● Speaking');};u.onend=speakDone;u.onerror=speakDone;
 speechSynthesis.speak(u);}catch(e){speakDone();}}
-async function speak(text){if(muted||!text)return;const seq=++speakSeq;
-try{speechSynthesis.cancel();}catch(e){}
-if(ttsAudio){try{ttsAudio.pause();}catch(e){}ttsAudio=null;}
-const clean=String(text).replace(/https?:\/\/\S+/g,'').replace(/সূত্র\s*[:：][\s\S]*$/,'').replace(/\*\*/g,'').trim();
-if(!clean)return;ttsSpeaking=true;setState('speaking','● Speaking');
+async function speakOne(clean,seq){if(muted||seq!==speakSeq)return;
 try{const r=await fetch('/tts',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},
 body:JSON.stringify({text:clean,gender:voiceGender})});
 const ct=r.headers.get('content-type')||'';
 if(!r.ok||!ct.includes('audio'))throw new Error('tts fallback');
 const blob=await r.blob();if(seq!==speakSeq||muted)return;
-ttsAudio=new Audio(URL.createObjectURL(blob));
-ttsAudio.onended=speakDone;ttsAudio.onerror=()=>browserSpeak(clean);
-await ttsAudio.play();}
-catch(e){if(seq===speakSeq&&!muted)browserSpeak(clean);}}
+await new Promise(resolve=>{ttsAudio=new Audio(URL.createObjectURL(blob));
+ttsAudio.onended=resolve;ttsAudio.onerror=()=>{browserSpeak(clean);resolve();};
+ttsAudio.play().catch(()=>{browserSpeak(clean);resolve();});});}
+catch(e){if(seq===speakSeq&&!muted)await new Promise(res=>{const old=speakDone;
+try{const u=new SpeechSynthesisUtterance(clean);u.lang='bn-BD';u.rate=1.18;
+const v=pickVoice();if(v)u.voice=v;u.pitch=voiceGender==='female'?1.15:0.92;
+u.onend=res;u.onerror=res;speechSynthesis.speak(u);}catch(_){res();}});}}
+async function speak(text){if(muted||!text)return;const seq=++speakSeq;
+try{speechSynthesis.cancel();}catch(e){}
+if(ttsAudio){try{ttsAudio.pause();}catch(e){}ttsAudio=null;}
+const clean=String(text).replace(/https?:\/\/\S+/g,'').replace(/সূত্র\s*[:：][\s\S]*$/,'').replace(/\*\*/g,'').trim();
+if(!clean)return;ttsSpeaking=true;setState('speaking','● Speaking');
+// প্রথম ছোট বাক্যটা আগে বলা শুরু - পুরা audio-র জন্য অপেক্ষা না
+const parts=clean.match(/[^।.!?\n]+[।.!?]?/g).map(x=>x.trim()).filter(Boolean);
+const chunks=[];let cur='';
+for(const part of parts){if((cur+' '+part).trim().length<=90){cur=(cur+' '+part).trim();}
+else{if(cur)chunks.push(cur);cur=part;}}
+if(cur)chunks.push(cur);
+for(const chunk of chunks){if(seq!==speakSeq||muted)break;await speakOne(chunk,seq);}
+if(seq===speakSeq)speakDone();}
 let faceMode=localStorage.getItem('shaali_face_mode')||'orb';
 function markFace(){document.body.dataset.face=faceMode;
 $('faceOrb').classList.toggle('primary',faceMode==='orb');
@@ -739,28 +783,63 @@ markVoice();if(speechSynthesis.onvoiceschanged!==undefined)speechSynthesis.onvoi
 $('voiceMale').onclick=()=>setVoiceGender('male');
 $('voiceFemale').onclick=()=>setVoiceGender('female');
 $('speakTest').onclick=()=>speak('আসসালামু আলাইকুম ভাই, আমি SHA ALI, শুনতে পাচ্ছো?');
+let history=[];
+function showBrowser(url,title,text){const panel=$('browserPanel');panel.style.display='block';
+$('browserTitle').textContent=title||url;$('browserFrame').src=url;
+const a=$('browserLink');a.href=url;a.textContent='নতুন ট্যাবে খুলুন: '+url;
+$('browserNote').textContent='কোনো সাইট preview-তে না খুললে উপরের লিঙ্কে চাপ দিন। '+(text?String(text).slice(0,300):'');
+panel.scrollIntoView({behavior:'smooth',block:'nearest'});}
+function openBrowserTab(url,title,text){let win=null;try{win=window.open(url,'_blank','noopener');}catch(e){}
+showBrowser(url,title,text);return win;}
 async function ask(m,say){add(m,'me');const wait=add('ভাবতেছি...','bot');setState('thinking','● Thinking');
-try{const d=await post('/chat',{message:m});const t=d.ok?d.text:('ভুল: '+(d.error||'উত্তর আসে নাই'));wait.textContent=t;
-setState('idle','● Standby');if(say&&d.ok)speak(t);return t;}
-catch(e){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';setState('idle','● Standby');return '';}}
+const urlM=String(m).match(/https?:\/\/\S+|(?:www\.)?[\w-]+\.(?:com|net|org|io|app|bd|ai|co)(?:\/\S*)?/i);
+let preTab=null;if(urlM){const u=/^https?:\/\//i.test(urlM[0])?urlM[0]:'https://'+urlM[0];
+try{preTab=window.open('about:blank','_blank');}catch(e){}}
+try{const d=await post('/chat',{message:m,history:history});const t=d.ok?d.text:('ভুল: '+(d.error||'উত্তর আসে নাই'));wait.textContent=t;
+if(d.ok){history.push({role:'user',content:m},{role:'assistant',content:t});history=history.slice(-20);}
+if(d.open_url){if(preTab&&!preTab.closed){try{preTab.location=d.open_url;}catch(e){}}else{try{window.open(d.open_url,'_blank','noopener');}catch(e){}}
+showBrowser(d.open_url,d.title,t);}else if(preTab&&!preTab.closed){try{preTab.close();}catch(e){}}
+setState(calling&&!muted?'listening':'idle',calling&&!muted?'● Listening':'● Standby');
+if(say&&d.ok)speak(t);return t;}
+catch(e){if(preTab&&!preTab.closed){try{preTab.close();}catch(_){}}wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';setState('idle','● Standby');return '';}}
 let chatBusy=false;async function sendChat(e){if(e)e.preventDefault();if(chatBusy)return;const m=$('q').value.trim();if(!m)return;chatBusy=true;$('q').value='';$('b').disabled=true;try{await ask(m,false);}finally{chatBusy=false;$('b').disabled=false;$('q').focus();}}
 $('f').addEventListener('submit',sendChat);$('b').addEventListener('click',sendChat);
-let rec=null;const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-function listen(){if(!calling||muted)return;rec=new SR();rec.lang='bn-BD';rec.interimResults=false;
-rec.onresult=async e=>{const t=e.results[0][0].transcript;$('callStatus').textContent='শুনলাম: '+t;
-await ask(t,true);$('callStatus').textContent='উত্তর দিলাম, আবার বলো...';
-const wait=setInterval(()=>{if(!ttsSpeaking&&!speechSynthesis.speaking){clearInterval(wait);listen();}},400);};
-rec.onerror=e=>{$('callStatus').textContent='মাইক চালু হলো না ভাই, অনুমতি দিয়ে আবার বলো।';if(calling&&!muted)setTimeout(listen,1200);};
-try{rec.start();setState('listening','● Listening');$('callStatus').textContent='👂 শুনতেছি... বলো';}catch(e){}}
+let rec=null,processing=false,finalText='',silenceTimer=null,restartTimer=null,recRunning=false;
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+function scheduleRestart(delay){clearTimeout(restartTimer);
+restartTimer=setTimeout(()=>{if(calling&&!muted&&!processing&&!ttsSpeaking)listen();},delay||350);}
+async function handleFinal(t){if(!t||processing)return;processing=true;finalText='';
+$('callStatus').textContent='শুনলাম: '+t;
+try{await ask(t,true);}finally{processing=false;
+const wait=setInterval(()=>{if(!ttsSpeaking&&!speechSynthesis.speaking){clearInterval(wait);
+if(calling&&!muted){$('callStatus').textContent='👂 শুনতেছি... বলুন';scheduleRestart(150);}}},250);}}
+function listen(){if(!calling||muted||processing||ttsSpeaking||recRunning)return;
+rec=new SR();rec.lang='bn-BD';rec.continuous=true;rec.interimResults=true;rec.maxAlternatives=1;
+rec.onstart=()=>{recRunning=true;setState('listening','● Listening');$('callStatus').textContent='👂 শুনতেছি... বলুন';};
+rec.onresult=e=>{let interim='';
+for(let i=e.resultIndex;i<e.results.length;i++){const r=e.results[i];
+if(r.isFinal){finalText=(finalText+' '+r[0].transcript).trim();}
+else interim+=r[0].transcript;}
+const shown=(finalText+' '+interim).trim();
+if(shown)$('callStatus').textContent='👂 '+shown;
+clearTimeout(silenceTimer);
+if(finalText)silenceTimer=setTimeout(()=>handleFinal(finalText),900);};
+rec.onerror=e=>{recRunning=false;
+if(e.error==='not-allowed'||e.error==='service-not-allowed'){
+$('callStatus').textContent='মাইক অনুমতি দিন ভাই, তারপর আবার Start চাপ দিন।';return;}
+// no-speech/aborted/network - চুপচাপ আবার শোনা শুরু, কথা মিস হবে না
+scheduleRestart(e.error==='network'?1200:400);};
+rec.onend=()=>{recRunning=false;if(calling&&!muted&&!processing&&!ttsSpeaking)scheduleRestart(250);};
+try{rec.start();}catch(e){recRunning=false;scheduleRestart(600);}}
 $('callBtn').onclick=()=>{if(!SR){$('callStatus').textContent='এই ব্রাউজারে মাইক শোনা চলে না — Chrome ব্যবহার করো।';return;}
 calling=true;muted=false;$('muteBtn').textContent='🔇 Mute';
 $('callBtn').disabled=true;$('stopBtn').disabled=false;$('muteBtn').disabled=false;
-speak('বলো ভাই, শুনতেছি');setTimeout(listen,900);};
+speak('বলুন ভাই, শুনতেছি');setTimeout(listen,700);};
 $('muteBtn').onclick=()=>{muted=!muted;$('muteBtn').textContent=muted?'🔊 Unmute':'🔇 Mute';
-if(muted){speakSeq++;ttsSpeaking=false;try{rec&&rec.stop()}catch(e){}try{speechSynthesis.cancel()}catch(e){}if(ttsAudio){try{ttsAudio.pause()}catch(e){}}
+if(muted){clearTimeout(silenceTimer);clearTimeout(restartTimer);speakSeq++;ttsSpeaking=false;try{rec&&rec.stop()}catch(e){}try{speechSynthesis.cancel()}catch(e){}if(ttsAudio){try{ttsAudio.pause()}catch(e){}}
 setState('idle','● Muted');$('callStatus').textContent='Mute করা আছে।';}
-else{$('callStatus').textContent='Mute খুললাম, আবার বলো...';listen();}};
-$('stopBtn').onclick=()=>{calling=false;muted=false;speakSeq++;ttsSpeaking=false;try{rec&&rec.stop()}catch(e){}speechSynthesis.cancel();if(ttsAudio){try{ttsAudio.pause()}catch(e){}}
+else{$('callStatus').textContent='Mute খুললাম, আবার বলুন...';scheduleRestart(200);}};
+$('stopBtn').onclick=()=>{calling=false;muted=false;processing=false;clearTimeout(silenceTimer);clearTimeout(restartTimer);speakSeq++;ttsSpeaking=false;try{rec&&rec.stop()}catch(e){}speechSynthesis.cancel();if(ttsAudio){try{ttsAudio.pause()}catch(e){}}
 $('callBtn').disabled=false;$('stopBtn').disabled=true;$('muteBtn').disabled=true;$('muteBtn').textContent='🔇 Mute';
 setState('idle','● Standby');$('callStatus').textContent='কল শেষ।';};
 let imageData='';
@@ -781,9 +860,13 @@ wait.textContent=d.ok?d.text:('ভুল: '+(d.error||'দেখা গেল �
 catch(err){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';setState('idle','● Standby');}}
 $('visionForm').addEventListener('submit',sendVision);$('visionBtn').addEventListener('click',sendVision);
 async function sendBrowser(e){if(e)e.preventDefault();const u=$('url').value.trim();if(!u)return;
+const full=/^https?:\/\//i.test(u)?u:'https://'+u;let preTab=null;
+try{preTab=window.open('about:blank','_blank');}catch(_){}
 const wait=add('🌐 খুলতেছি: '+u,'bot');setState('thinking','● Thinking');
 try{const d=await post('/browser',{url:u});
-wait.textContent=d.ok?('📄 '+d.title+'\n'+d.url+'\n\n'+d.text.slice(0,800)):('ভুল: '+d.error);}
+wait.textContent=d.ok?('📄 '+d.title+'\n'+d.url+'\n\n'+d.text.slice(0,800)):('ভুল: '+d.error);
+if(d.ok&&d.open_url){if(preTab&&!preTab.closed){try{preTab.location=d.open_url;}catch(_){}}
+showBrowser(d.open_url,d.title,d.text);}else if(preTab&&!preTab.closed){try{preTab.close();}catch(_){}}}
 catch(err){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';}
 setState('idle','● Standby');}
 $('browserForm').addEventListener('submit',sendBrowser);$('browserBtn').addEventListener('click',sendBrowser);
@@ -820,7 +903,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, HOME_HTML, "text/html; charset=utf-8")
         elif path == "/health":
             self._send(200, json.dumps({"ok": True, "agent": "SHA ALI Agent",
-                "features": ["call-voice-in-out", "microsoft-voice", "gemini-tts", "face-modes", "camera", "vision", "browser", "web-search", "live-activity", "tools"],
+                "features": ["call-voice-in-out", "microsoft-voice", "gemini-tts", "face-modes", "camera", "vision", "browser", "web-search", "live-activity", "tools", "continuous-listening", "conversation-memory", "browser-preview"],
                 "keys": {p: len(keys_for(p)) for p in ("gemini", "groq", "openrouter")}}))
         elif path == "/activity":
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -850,7 +933,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, json.dumps({"ok": False, "error": "query খালি"}))
             return self._send(200, json.dumps({"ok": True, "results": web_search(q)}, ensure_ascii=False))
         if self.path == "/browser":
-            return self._send(200, json.dumps(browser_open(payload.get("url", "")), ensure_ascii=False))
+            page = browser_open(payload.get("url", ""))
+            if page.get("ok"): page["open_url"] = page["url"]
+            return self._send(200, json.dumps(page, ensure_ascii=False))
         if self.path == "/vision":
             prompt = str(payload.get("prompt", "")).strip() or "এই ছবিতে কি আছে বাংলায় বলো।"
             result = vision_ask(str(payload.get("image", "")), prompt)
@@ -858,12 +943,13 @@ class Handler(BaseHTTPRequestHandler):
                 memory_save({"task": "ছবি: " + prompt, "ans": result.get("text", ""), "time": int(time.time())})
             return self._send(200, json.dumps(result, ensure_ascii=False))
         message = str(payload.get("message", "")).strip()
+        history = _clean_history(payload.get("history"))
         if not message:
             return self._send(400, json.dumps({"ok": False, "error": "message খালি"}))
         log_event(f"💬 তুমি বললা: {message[:200]}")
         low = message.lower()
         if any(w in low for w in ("ব্রাউজার", "browser")) and any(w in low for w in ("খোল", "ওপেন", "open", "চালু")) and not re.search(r"https?://|\.[a-z]{2,}", low):
-            result = {"ok": True, "text": "ব্রাউজার খুলতে লিঙ্কটা দাও ভাই। যেমন: example.com — লিঙ্ক দিলেই আমি খুলে দেখবো।"}
+            result = {"ok": True, "text": "ব্রাউজার খুলতে লিঙ্কটা দিন ভাই। যেমন: example.com — লিঙ্ক দিলেই আমি খুলে দেখাবো।"}
             log_event(f"🤖 উত্তর: {result['text']}")
             return self._send(200, json.dumps(result, ensure_ascii=False))
         url_m = re.search(r"https?://\S+|(?:www\.)?[\w-]+\.(?:com|net|org|io|app|bd|ai|co)(?:/\S*)?", message)
@@ -877,12 +963,13 @@ class Handler(BaseHTTPRequestHandler):
                         result = {"ok": True, "text": f"📄 {page['title']}\n{page['url']}\n\n{page['text'][:1200]}"}
                 else:
                     result = {"ok": True, "text": f"📄 {page['title']}\n{page['url']}\n\n{page['text'][:1200]}"}
+                result["open_url"] = page["url"]; result["title"] = page["title"]
             else:
                 result = page
         elif needs_search(message):
-            result = search_and_answer(message) or ensemble(message)
+            result = search_and_answer(message, history) or ensemble(message, history=history)
         else:
-            result = ensemble(message)
+            result = ensemble(message, history=history)
         if result.get("ok"):
             log_event(f"🤖 উত্তর: {str(result.get('text',''))[:200]}")
             memory_save({"task": message, "ans": result.get("text", ""), "time": int(time.time())})

@@ -4,7 +4,8 @@
 + 15-20 backup key rotation, ensemble voting, planner+executor+checker,
 memory, self-check retry. API key কখনো কোডে না - শুধু env.
 """
-import os, time, json, urllib.request, collections, re
+import os, time, json, urllib.request, collections, re, threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PROVIDERS = {
     "gemini": {"base": "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -167,10 +168,92 @@ def run_once():
         ans = smart_task(task)
         print(ans)
 
-if __name__ == "__main__":
-    print("SHA ALI Agent চালু. Gemini key:", len(keys_for("gemini")),
-          "Groq:", len(keys_for("groq")), "OpenRouter:", len(keys_for("openrouter")))
+# --- HTTP server: homepage + chat box (ensemble) ---
+HOME_HTML = """<!DOCTYPE html>
+<html lang="bn"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SHA ALI Agent</title>
+<style>
+body{font-family:sans-serif;margin:0;background:#0f172a;color:#e2e8f0}
+main{max-width:720px;margin:0 auto;padding:24px 16px}
+h1{margin:0 0 4px}.sub{color:#94a3b8;margin:0 0 20px}
+#log{display:flex;flex-direction:column;gap:10px;min-height:300px}
+.msg{padding:10px 14px;border-radius:12px;white-space:pre-wrap;word-break:break-word;max-width:85%}
+.me{align-self:flex-end;background:#2563eb;color:#fff}
+.bot{align-self:flex-start;background:#1e293b}
+form{display:flex;gap:8px;margin-top:16px}
+input{flex:1;padding:12px;border-radius:10px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-size:16px}
+button{padding:12px 20px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-size:16px;cursor:pointer}
+button:disabled{opacity:.5}
+</style></head><body><main>
+<h1>SHA ALI Agent</h1>
+<p class="sub">৩ মস্তিষ্ক মিলে উত্তর দেয় — Gemini + Groq + OpenRouter</p>
+<div id="log"><div class="msg bot">আসসালামু আলাইকুম ভাই! আমি SHA ALI Agent. কি কাজ করতে হবে বলো।</div></div>
+<form id="f"><input id="q" placeholder="এখানে লিখো..." autocomplete="off" autofocus>
+<button id="b" type="submit">পাঠাও</button></form>
+<script>
+const log=document.getElementById('log'),q=document.getElementById('q'),b=document.getElementById('b');
+function add(t,c){const d=document.createElement('div');d.className='msg '+c;d.textContent=t;log.appendChild(d);d.scrollIntoView();return d;}
+document.getElementById('f').onsubmit=async e=>{e.preventDefault();
+ const m=q.value.trim();if(!m)return;q.value='';add(m,'me');b.disabled=true;
+ const wait=add('ভাবতেছি...','bot');
+ try{const r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:m})});
+  const d=await r.json();wait.textContent=d.ok?d.text:('ভুল: '+(d.error||'উত্তর আসে নাই'));}
+ catch(err){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';}
+ b.disabled=false;q.focus();};
+</script></main></body></html>"""
+
+class Handler(BaseHTTPRequestHandler):
+    def _send(self, code, body, ctype="application/json; charset=utf-8"):
+        data = body if isinstance(body, bytes) else body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path in ("/", "/index.html"):
+            self._send(200, HOME_HTML, "text/html; charset=utf-8")
+        elif self.path == "/health":
+            self._send(200, json.dumps({"ok": True, "agent": "SHA ALI Agent",
+                "keys": {p: len(keys_for(p)) for p in ("gemini", "groq", "openrouter")}}))
+        else:
+            self._send(404, json.dumps({"ok": False, "error": "not found"}))
+
+    def do_POST(self):
+        if self.path != "/chat":
+            return self._send(404, json.dumps({"ok": False, "error": "not found"}))
+        try:
+            length = min(int(self.headers.get("Content-Length") or 0), 20000)
+            payload = json.loads(self.rfile.read(length) or b"{}")
+            message = str(payload.get("message", "")).strip()
+        except Exception:
+            return self._send(400, json.dumps({"ok": False, "error": "ভুল request"}))
+        if not message:
+            return self._send(400, json.dumps({"ok": False, "error": "message খালি"}))
+        result = ensemble(message)
+        if result.get("ok"):
+            memory_save({"task": message, "ans": result.get("text", ""), "time": int(time.time())})
+        self._send(200, json.dumps(result, ensure_ascii=False))
+
+    def log_message(self, fmt, *args):
+        print(fmt % args)
+
+def poll_loop():
     while True:
         try: run_once()
         except Exception as e: print("ভুল:", e)
         time.sleep(int(os.getenv("POLL_SECONDS", "300")))
+
+def serve():
+    port = int(os.getenv("PORT", "8080"))
+    server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    print(f"SHA ALI Agent ওয়েব চালু: http://0.0.0.0:{port}")
+    server.serve_forever()
+
+if __name__ == "__main__":
+    print("SHA ALI Agent চালু. Gemini key:", len(keys_for("gemini")),
+          "Groq:", len(keys_for("groq")), "OpenRouter:", len(keys_for("openrouter")))
+    threading.Thread(target=poll_loop, daemon=True).start()
+    serve()

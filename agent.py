@@ -131,16 +131,18 @@ def _call(provider, prompt, system=None, timeout=12, max_keys=3, history=None):
     return {"ok": False, "provider": provider, "error": f"সব {provider} API শেষ/ভুল: {last}"}
 
 
-# --- Microsoft Edge neural TTS (primary, free): বাংলা ছেলে/মেয়ে ভয়েস ---
-EDGE_VOICES = {"male": os.getenv("EDGE_TTS_VOICE_MALE", "bn-BD-PradeepNeural"),
-               "female": os.getenv("EDGE_TTS_VOICE_FEMALE", "bn-BD-NabanitaNeural")}
+# --- Microsoft Edge neural TTS (primary, free): এখন শুধু মেয়ে ভয়েস ---
+# Recording বিশ্লেষণ: median pitch ~239Hz, মাঝারি গতি, বাক্যের মাঝে ~0.7s বিরতি
+EDGE_VOICES = {"female": os.getenv("EDGE_TTS_VOICE_FEMALE", "bn-BD-NabanitaNeural")}
+EDGE_RATE = os.getenv("EDGE_TTS_RATE", "+3%")
+EDGE_PITCH = os.getenv("EDGE_TTS_PITCH", "+6Hz")
 
 def _clean_tts_text(text):
     clean = re.sub(r"https?://\S+", "", str(text or ""))
     clean = re.sub(r"সূত্র\s*[:：].*$", "", clean, flags=re.S)
     return clean.replace("**", "").replace("#", "").strip()[:700]
 
-def tts_edge(text, gender="male"):
+def tts_edge(text, gender="female"):
     """Edge neural TTS দিয়ে MP3 audio। ফেরত: (mp3_bytes, None) বা (None, error)।"""
     clean = _clean_tts_text(text)
     if not clean:
@@ -149,10 +151,11 @@ def tts_edge(text, gender="male"):
         import asyncio, edge_tts
     except Exception as e:
         return None, f"edge-tts নাই: {e}"
-    voice = EDGE_VOICES.get(gender, EDGE_VOICES["male"])
+    gender = "female"
+    voice = EDGE_VOICES["female"]
     async def _run():
         data = b""
-        async for chunk in edge_tts.Communicate(clean, voice, rate='+15%').stream():
+        async for chunk in edge_tts.Communicate(clean, voice, rate=EDGE_RATE, pitch=EDGE_PITCH).stream():
             if chunk["type"] == "audio":
                 data += chunk["data"]
         return data
@@ -166,7 +169,7 @@ def tts_edge(text, gender="male"):
         log_event(f"⚠️ Microsoft voice হয় নাই ({str(e)[:80]}), Gemini চেষ্টা...")
         return None, str(e)[:200]
 
-def tts_speak(text, gender="male"):
+def tts_speak(text, gender="female"):
     """Primary Microsoft Edge, fallback Gemini, তারপর frontend browser voice।
     ফেরত: (audio_bytes, mime) বা (None, error)।"""
     mp3, err = tts_edge(text, gender)
@@ -177,9 +180,8 @@ def tts_speak(text, gender="male"):
         return wav, "audio/wav"
     return None, err2 or err or "TTS হয় নাই"
 
-# --- Gemini TTS (fallback): ছেলে/মেয়ে ভয়েস ---
-TTS_VOICES = {"male": os.getenv("GEMINI_TTS_VOICE_MALE", "Charon"),
-              "female": os.getenv("GEMINI_TTS_VOICE_FEMALE", "Kore")}
+# --- Gemini TTS (fallback): শুধু মেয়ে ভয়েস ---
+TTS_VOICES = {"female": os.getenv("GEMINI_TTS_VOICE_FEMALE", "Kore")}
 TTS_MODELS = [os.getenv("GEMINI_TTS_MODEL", "gemini-2.5-flash-preview-tts"),
               "gemini-2.5-pro-preview-tts"]
 
@@ -190,7 +192,7 @@ def _pcm_to_wav(pcm, rate=24000):
         w.writeframes(pcm)
     return buf.getvalue()
 
-def tts_gemini(text, gender="male"):
+def tts_gemini(text, gender="female"):
     """Gemini TTS দিয়ে WAV audio বানায়। key rotation, model fallback।
     ফেরত: (wav_bytes, None) বা (None, error) - frontend তখন browser voice নেবে।"""
     clean = re.sub(r"https?://\S+", "", str(text or ""))
@@ -201,9 +203,10 @@ def tts_gemini(text, gender="male"):
     keys = keys_for("gemini")
     if not keys:
         return None, "Gemini key নাই"
-    voice = TTS_VOICES.get(gender, TTS_VOICES["male"])
-    style = ("Warm, professional, natural Bangladeshi Bangla voice, speak a little faster than normal, smoothly. "
-             "Speak smoothly like a helpful friend, not robotic. Say exactly: ")
+    gender = "female"
+    voice = TTS_VOICES["female"]
+    style = ("Warm, professional, natural Bangladeshi Bangla female voice, medium pace, "
+             "gentle pauses between sentences, smooth and human, not robotic. Say exactly: ")
     if re.search(r"[A-Za-z]{3,}", clean) and not re.search(r"[\u0980-\u09FF]", clean):
         style = "Warm, professional, natural voice. Speak smoothly like a helpful friend. Say exactly: "
     payload = {"contents": [{"parts": [{"text": style + clean}]}],
@@ -586,8 +589,8 @@ body[data-state="thinking"] .orb{animation-duration:.8s;filter:saturate(1.5)}
 body[data-state="speaking"] .orb{animation-duration:.55s}
 
 .face{position:absolute;inset:13%;display:none;filter:drop-shadow(0 0 18px rgba(56,189,248,.65));animation:breathe 3.6s ease-in-out infinite}
-body[data-face="male"] .faceMale,body[data-face="female"] .faceFemale{display:block}
-body[data-face="male"] .orb,body[data-face="female"] .orb{opacity:.16}
+body[data-face="female"] .faceFemale{display:block}
+body[data-face="female"] .orb{opacity:.16}
 .face .lid{transform-origin:center;transform-box:fill-box;animation:blink 4.6s infinite}
 @keyframes blink{0%,92%,100%{transform:scaleY(0)}95%{transform:scaleY(1)}}
 .face .mouth{transform-origin:center;transform-box:fill-box;transition:transform .12s}
@@ -624,7 +627,7 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .controls button{flex:1 1 42%;padding:12px 10px;font-size:14px}}
 @media(prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;animation-iteration-count:1!important;transition:none!important;scroll-behavior:auto!important}}
 </style></head>
-<body data-state="idle" data-face="orb">
+<body data-state="idle" data-face="female">
 <header>
  <div class="brand">SHA ALI<small>CONSCIOUSNESS INTERFACE</small></div>
  <div class="clock"><b id="clock">--:--:--</b><span id="dateLine">SHA ALI SYSTEM</span></div>
@@ -650,17 +653,7 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   <button type="button" id="browserBtn">🌐 খোলো</button></form></section>
  </aside>
  <main class="panel center">
-  <div class="orbWrap" aria-hidden="true"><div class="ring"></div><div class="ring ring2"></div><div class="ring ring3"></div><div class="orb"></div><svg class="face faceMale" viewBox="0 0 200 200" aria-hidden="true">
-<ellipse cx="100" cy="102" rx="58" ry="70" fill="rgba(8,47,73,.55)" stroke="#67e8f9" stroke-width="2"/>
-<path d="M42 88 Q46 28 100 30 Q154 28 158 88 Q140 52 100 52 Q60 52 42 88Z" fill="#0e7490" opacity=".9"/>
-<path d="M58 148 Q100 186 142 148 Q136 178 100 180 Q64 178 58 148Z" fill="#155e75" opacity=".85"/>
-<ellipse cx="76" cy="102" rx="9" ry="6" fill="#ecfeff"/><ellipse cx="124" cy="102" rx="9" ry="6" fill="#ecfeff"/>
-<circle cx="76" cy="102" r="3" fill="#082f49"/><circle cx="124" cy="102" r="3" fill="#082f49"/>
-<rect class="lid" x="65" y="94" width="22" height="15" rx="7" fill="#0c4a6e"/><rect class="lid" x="113" y="94" width="22" height="15" rx="7" fill="#0c4a6e"/>
-<path d="M64 88 Q76 82 88 88M112 88 Q124 82 136 88" stroke="#a5f3fc" stroke-width="3" fill="none" stroke-linecap="round"/>
-<path d="M100 108 Q95 124 102 128" stroke="#7dd3fc" stroke-width="2.5" fill="none" stroke-linecap="round"/>
-<ellipse class="mouth" cx="100" cy="146" rx="15" ry="7" fill="#fda4af" stroke="#fecdd3" stroke-width="1.5"/>
-</svg><svg class="face faceFemale" viewBox="0 0 200 200" aria-hidden="true">
+  <div class="orbWrap" aria-hidden="true"><div class="ring"></div><div class="ring ring2"></div><div class="ring ring3"></div><div class="orb"></div><svg class="face faceFemale" viewBox="0 0 200 200" aria-hidden="true">
 <path d="M38 190 Q26 70 58 38 Q100 8 142 38 Q174 70 162 190 Q146 150 148 96 L52 96 Q54 150 38 190Z" fill="#155e75" opacity=".95"/>
 <ellipse cx="100" cy="104" rx="52" ry="66" fill="rgba(8,47,73,.5)" stroke="#f0abfc" stroke-width="2"/>
 <path d="M48 92 Q54 34 100 34 Q146 34 152 92 Q128 56 100 58 Q72 56 48 92Z" fill="#0e7490"/>
@@ -682,14 +675,8 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
    <button type="button" id="stopBtn" class="red" disabled>■ Terminate</button>
    <button type="button" id="speakTest">🔊 স্পিকার টেস্ট</button>
   </div>
-  <div class="controls" aria-label="ভয়েস বাছাই">
-   <button type="button" id="voiceMale">🧔 ছেলে ভয়েস</button>
-   <button type="button" id="voiceFemale">👩 মেয়ে ভয়েস</button>
-  </div>
-  <div class="controls" aria-label="মুখ বাছাই">
-   <button type="button" id="faceOrb">🔵 Orb</button>
-   <button type="button" id="faceMale">🧔 ছেলে মুখ</button>
-   <button type="button" id="faceFemale">👩 মেয়ে মুখ</button>
+  <div class="controls" aria-label="ভয়েস">
+   <button type="button" id="voiceFemale" class="primary">👩 মেয়ে ভয়েস</button>
   </div>
   <h2 style="text-align:left;margin-top:18px">◈ Live Transcript</h2>
   <div id="log"><div class="msg bot">আসসালামু আলাইকুম ভাই! আমি SHA ALI. কি কাজ করতে হবে বলুন। লিঙ্ক দিলে খুলে দেখাবো।</div></div>
@@ -724,21 +711,19 @@ tickClock();setInterval(tickClock,1000);
 function add(t,c){const d=document.createElement('div');d.className='msg '+c;d.textContent=t;log.appendChild(d);log.scrollTop=log.scrollHeight;return d;}
 async function post(path,body){const r=await fetch(path,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok&&r.status>=500)throw new Error('server '+r.status);return r.json();}
 let muted=false,calling=false;
-let voiceGender=localStorage.getItem('shaali_voice_gender')||'male';
+let voiceGender='female';localStorage.setItem('shaali_voice_gender','female');
 const FEMALE_HINTS=['female','woman','zira','samantha','karen','moira','fiona','veena','lekha','priya','ananya','tania','ruma','shirin','google हिन्दी','microsoft heera','microsoft kalpana','microsoft swara'];
-const MALE_HINTS=['male','man','david','daniel','alex','fred','rishi','hemant','ravi','arjun','rahim','karim','microsoft ravi','microsoft hemant','microsoft prabhat'];
 function pickVoice(){const voices=speechSynthesis.getVoices();if(!voices.length)return null;
 const bn=voices.filter(v=>v.lang&&v.lang.toLowerCase().startsWith('bn'));
-const pool=bn.length?bn:voices;const hints=voiceGender==='female'?FEMALE_HINTS:MALE_HINTS;
+const pool=bn.length?bn:voices;const hints=FEMALE_HINTS;
 return pool.find(v=>hints.some(h=>v.name.toLowerCase().includes(h)))||bn[0]||pool[0]||null;}
-function markVoice(){$('voiceMale').classList.toggle('primary',voiceGender==='male');
-$('voiceFemale').classList.toggle('primary',voiceGender==='female');}
-function setVoiceGender(g){voiceGender=g;localStorage.setItem('shaali_voice_gender',g);markVoice();if(faceMode!=='orb'){faceMode=g;localStorage.setItem('shaali_face_mode',g);markFace();}
-speak(g==='female'?'আসসালামু আলাইকুম ভাই, আমি SHA ALI, মেয়ে ভয়েস চালু হইলো।':'আসসালামু আলাইকুম ভাই, আমি SHA ALI, ছেলে ভয়েস চালু হইলো।');}
+function markVoice(){$('voiceFemale').classList.add('primary');}
+function setVoiceGender(g){voiceGender='female';localStorage.setItem('shaali_voice_gender','female');markVoice();
+speak('আসসালামু আলাইকুম, আমি SHA ALI। বলুন, আজ আপনার জন্য কী করতে পারি?');}
 let ttsAudio=null,ttsSpeaking=false,speakSeq=0;
 function speakDone(){ttsSpeaking=false;setState(calling&&!muted?'listening':'idle',calling&&!muted?'● Listening':'● Standby');}
-function browserSpeak(text){try{const u=new SpeechSynthesisUtterance(text);u.lang='bn-BD';u.rate=1.18;
-const v=pickVoice();if(v)u.voice=v;u.pitch=voiceGender==='female'?1.15:0.92;
+function browserSpeak(text){try{const u=new SpeechSynthesisUtterance(text);u.lang='bn-BD';u.rate=1.03;
+const v=pickVoice();if(v)u.voice=v;u.pitch=1.08;
 u.onstart=()=>{ttsSpeaking=true;setState('speaking','● Speaking');};u.onend=speakDone;u.onerror=speakDone;
 speechSynthesis.speak(u);}catch(e){speakDone();}}
 async function speakOne(clean,seq){if(muted||seq!==speakSeq)return;
@@ -751,8 +736,8 @@ await new Promise(resolve=>{ttsAudio=new Audio(URL.createObjectURL(blob));
 ttsAudio.onended=resolve;ttsAudio.onerror=()=>{browserSpeak(clean);resolve();};
 ttsAudio.play().catch(()=>{browserSpeak(clean);resolve();});});}
 catch(e){if(seq===speakSeq&&!muted)await new Promise(res=>{const old=speakDone;
-try{const u=new SpeechSynthesisUtterance(clean);u.lang='bn-BD';u.rate=1.18;
-const v=pickVoice();if(v)u.voice=v;u.pitch=voiceGender==='female'?1.15:0.92;
+try{const u=new SpeechSynthesisUtterance(clean);u.lang='bn-BD';u.rate=1.03;
+const v=pickVoice();if(v)u.voice=v;u.pitch=1.08;
 u.onend=res;u.onerror=res;speechSynthesis.speak(u);}catch(_){res();}});}}
 async function speak(text){if(muted||!text)return;const seq=++speakSeq;
 try{speechSynthesis.cancel();}catch(e){}
@@ -761,26 +746,13 @@ const clean=String(text).replace(/https?:\/\/\S+/g,'').replace(/সূত্র\
 if(!clean)return;ttsSpeaking=true;setState('speaking','● Speaking');
 // প্রথম ছোট বাক্যটা আগে বলা শুরু - পুরা audio-র জন্য অপেক্ষা না
 const parts=clean.match(/[^।.!?\n]+[।.!?]?/g).map(x=>x.trim()).filter(Boolean);
-const chunks=[];let cur='';
-for(const part of parts){if((cur+' '+part).trim().length<=90){cur=(cur+' '+part).trim();}
-else{if(cur)chunks.push(cur);cur=part;}}
-if(cur)chunks.push(cur);
-for(const chunk of chunks){if(seq!==speakSeq||muted)break;await speakOne(chunk,seq);}
+const chunks=parts; // প্রতিটা বাক্য আলাদা করে সুন্দরভাবে বলবে
+for(let i=0;i<chunks.length;i++){if(seq!==speakSeq||muted)break;await speakOne(chunks[i],seq);if(i<chunks.length-1)await new Promise(r=>setTimeout(r,220));}
 if(seq===speakSeq)speakDone();}
-let faceMode=localStorage.getItem('shaali_face_mode')||'orb';
-function markFace(){document.body.dataset.face=faceMode;
-$('faceOrb').classList.toggle('primary',faceMode==='orb');
-$('faceMale').classList.toggle('primary',faceMode==='male');
-$('faceFemale').classList.toggle('primary',faceMode==='female');}
-function setFace(m){faceMode=m;localStorage.setItem('shaali_face_mode',m);markFace();
-if(m==='male'||m==='female'){voiceGender=m;localStorage.setItem('shaali_voice_gender',m);markVoice();
-speak(m==='female'?'আসসালামু আলাইকুম ভাই, আমি SHA ALI।':'আসসালামু আলাইকুম ভাই, আমি SHA ALI।');}}
+let faceMode='female';localStorage.setItem('shaali_face_mode','female');
+function markFace(){document.body.dataset.face='female';}
 markFace();
-$('faceOrb').onclick=()=>setFace('orb');
-$('faceMale').onclick=()=>setFace('male');
-$('faceFemale').onclick=()=>setFace('female');
 markVoice();if(speechSynthesis.onvoiceschanged!==undefined)speechSynthesis.onvoiceschanged=()=>{};
-$('voiceMale').onclick=()=>setVoiceGender('male');
 $('voiceFemale').onclick=()=>setVoiceGender('female');
 $('speakTest').onclick=()=>speak('আসসালামু আলাইকুম ভাই, আমি SHA ALI, শুনতে পাচ্ছো?');
 let history=[];
@@ -923,7 +895,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return self._send(400, json.dumps({"ok": False, "error": "ভুল request"}))
         if self.path == "/tts":
-            audio, mime = tts_speak(payload.get("text", ""), str(payload.get("gender", "male")))
+            audio, mime = tts_speak(payload.get("text", ""), "female")
             if audio:
                 return self._send(200, audio, mime)
             return self._send(200, json.dumps({"ok": False, "error": mime}, ensure_ascii=False))

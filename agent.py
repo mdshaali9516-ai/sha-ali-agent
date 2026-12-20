@@ -4,8 +4,26 @@
 + 15-20 backup key rotation, ensemble voting, planner+executor+checker,
 memory, self-check retry. API key কখনো কোডে না - শুধু env.
 """
-import os, time, json, urllib.request, collections, re, threading
+import os, time, json, urllib.request, urllib.parse, collections, re, threading
+import html as html_lib, ipaddress, socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# --- Live activity log (owner page-এ লাইভ দেখা যায়) ---
+_ACTIVITY = collections.deque(maxlen=300)
+_ACTIVITY_LOCK = threading.Lock()
+_ACTIVITY_SEQ = [0]
+
+def log_event(text):
+    with _ACTIVITY_LOCK:
+        _ACTIVITY_SEQ[0] += 1
+        ev = {"id": _ACTIVITY_SEQ[0], "time": time.strftime("%H:%M:%S"), "text": str(text)[:500]}
+        _ACTIVITY.append(ev)
+    print("activity:", ev["text"])
+    return ev
+
+def activity_since(since=0):
+    with _ACTIVITY_LOCK:
+        return [e for e in _ACTIVITY if e["id"] > since]
 
 PROVIDERS = {
     "gemini": {"base": "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -42,6 +60,7 @@ def _call(provider, prompt, system="তুমি SHA ALI Agent. বাংলা�
     if not keys:
         return {"ok": False, "provider": provider, "error": f"{provider} key নাই"}
     cfg = PROVIDERS[provider]; last = None
+    log_event(f"🧠 {provider} ({cfg['model']}) কে জিজ্ঞাসা করতেছি...")
     for idx, key in enumerate(keys):
         try:
             req = urllib.request.Request(cfg["base"].rstrip("/") + "/chat/completions",
@@ -51,11 +70,41 @@ def _call(provider, prompt, system="তুমি SHA ALI Agent. বাংলা�
                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
             with urllib.request.urlopen(req, timeout=60) as r:
                 data = json.loads(r.read())
+            log_event(f"✅ {provider} উত্তর দিছে")
             return {"ok": True, "provider": provider, "model": cfg["model"],
                     "key_index": idx, "text": data["choices"][0]["message"]["content"]}
         except Exception as e:
-            last = str(e); continue
+            last = str(e); log_event(f"⚠️ {provider} key {idx+1} কাজ করে নাই, পরেরটা চেষ্টা..."); continue
+    log_event(f"❌ {provider} সব key শেষ/ভুল")
     return {"ok": False, "provider": provider, "error": f"সব {provider} API শেষ/ভুল: {last}"}
+
+def vision_ask(image_data_url, prompt="এই ছবিতে কি আছে বাংলায় বলো।"):
+    """চোখ: ছবি Gemini vision দিয়ে দেখে। image_data_url = data:image/...;base64,..."""
+    if not re.match(r"^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$", image_data_url or ""):
+        return {"ok": False, "error": "ছবি ঠিক নাই (jpeg/png/webp লাগবে)"}
+    if len(image_data_url) > 6_000_000:
+        return {"ok": False, "error": "ছবি বেশি বড়, ছোট ছবি দাও"}
+    keys = keys_for("gemini")
+    if not keys:
+        log_event("❌ চোখ: Gemini key নাই, ছবি দেখতে পারলাম না")
+        return {"ok": False, "error": "Gemini key নাই - ছবি দেখা যাবে না"}
+    cfg = PROVIDERS["gemini"]; last = None
+    log_event("👁️ ছবি দেখতেছি (Gemini vision)...")
+    for idx, key in enumerate(keys):
+        try:
+            req = urllib.request.Request(cfg["base"].rstrip("/") + "/chat/completions",
+                data=json.dumps({"model": cfg["model"], "messages": [{"role": "user", "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": image_data_url}}]}]}).encode(),
+                headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
+            with urllib.request.urlopen(req, timeout=90) as r:
+                data = json.loads(r.read())
+            text = data["choices"][0]["message"]["content"]
+            log_event(f"👁️ দেখলাম: {str(text)[:200]}")
+            return {"ok": True, "provider": "gemini", "model": cfg["model"], "text": text}
+        except Exception as e:
+            last = str(e); log_event(f"⚠️ vision key {idx+1} কাজ করে নাই"); continue
+    return {"ok": False, "error": f"ছবি দেখা গেল না: {last}"}
 
 def ask_brain(prompt, keys=None):
     """আগের মতো: main আগে, তারপর backup provider গুলো।"""
@@ -148,14 +197,58 @@ def sheet_tasks():
         rows = r.read().decode("utf-8", "ignore").strip().splitlines()
     return [r for r in rows[1:] if r.strip()]
 
-def browser_task(url):
+def _public_url_ok(url):
+    """শুধু public http/https - ভিতরের/private ঠিকানা ব্লক (SSRF রক্ষা)।"""
+    p = urllib.parse.urlparse(url)
+    if p.scheme not in ("http", "https") or not p.hostname:
+        return False, "শুধু http/https লিঙ্ক হবে"
     try:
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as p:
-            b = p.chromium.launch(); page = b.new_page(); page.goto(url, timeout=30000)
-            title = page.title(); b.close(); return {"ok": True, "title": title}
+        infos = socket.getaddrinfo(p.hostname, None)
+    except Exception:
+        return False, "ওয়েবসাইট খুঁজে পাওয়া যায় নাই"
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        # 198.18/15 = কিছু network-এর public proxy ঠিকানা, ভিতরের সার্ভিস না
+        if ip in ipaddress.ip_network("198.18.0.0/15"):
+            continue
+        if not ip.is_global:
+            return False, "ভিতরের/private ঠিকানা খোলা যাবে না"
+    return True, ""
+
+def browser_open(url):
+    """Browser tool: URL খুলে title + লেখা এনে live log-এ দেখায়।"""
+    url = str(url or "").strip()
+    if url and "://" not in url:
+        url = "https://" + url
+    ok, err = _public_url_ok(url)
+    if not ok:
+        log_event(f"❌ Browser: {err} ({url[:120]})")
+        return {"ok": False, "error": err, "url": url}
+    log_event(f"🌐 Browser খুলতেছি: {url}")
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 SHA-ALI-Agent"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            final_url = r.geturl()
+            ok2, err2 = _public_url_ok(final_url)
+            if not ok2:
+                return {"ok": False, "error": err2, "url": final_url}
+            raw = r.read(512_000)
+            ctype = r.headers.get_content_charset() or "utf-8"
+        page = raw.decode(ctype, "ignore")
+        m = re.search(r"<title[^>]*>(.*?)</title>", page, re.I | re.S)
+        title = html_lib.unescape(re.sub(r"\s+", " ", m.group(1))).strip() if m else "(title নাই)"
+        body = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", page)
+        body = re.sub(r"(?s)<[^>]+>", " ", body)
+        text = re.sub(r"\s+", " ", html_lib.unescape(body)).strip()[:2000]
+        log_event(f"📄 Title: {title}")
+        log_event(f"📝 লেখা: {text[:300]}")
+        return {"ok": True, "url": final_url, "title": title, "text": text}
     except Exception as e:
-        return {"ok": False, "error": f"Browser চলল না: {e}"}
+        log_event(f"❌ Browser খুলল না: {e}")
+        return {"ok": False, "error": f"Browser খুলল না: {e}", "url": url}
+
+def browser_task(url):
+    return browser_open(url)
 
 def call_owner(message):
     if not os.getenv("CALL_API_KEY"):
@@ -175,33 +268,106 @@ HOME_HTML = """<!DOCTYPE html>
 <title>SHA ALI Agent</title>
 <style>
 body{font-family:sans-serif;margin:0;background:#0f172a;color:#e2e8f0}
-main{max-width:720px;margin:0 auto;padding:24px 16px}
-h1{margin:0 0 4px}.sub{color:#94a3b8;margin:0 0 20px}
-#log{display:flex;flex-direction:column;gap:10px;min-height:300px}
+main{max-width:820px;margin:0 auto;padding:20px 14px 40px}
+h1{margin:0 0 4px}.sub{color:#94a3b8;margin:0 0 16px}
+section{background:#111c33;border:1px solid #1e293b;border-radius:14px;padding:14px;margin:14px 0}
+h2{margin:0 0 10px;font-size:18px}
+#log{display:flex;flex-direction:column;gap:10px;min-height:220px;max-height:420px;overflow:auto}
 .msg{padding:10px 14px;border-radius:12px;white-space:pre-wrap;word-break:break-word;max-width:85%}
-.me{align-self:flex-end;background:#2563eb;color:#fff}
-.bot{align-self:flex-start;background:#1e293b}
-form{display:flex;gap:8px;margin-top:16px}
-input{flex:1;padding:12px;border-radius:10px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-size:16px}
-button{padding:12px 20px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-size:16px;cursor:pointer}
-button:disabled{opacity:.5}
+.me{align-self:flex-end;background:#2563eb;color:#fff}.bot{align-self:flex-start;background:#1e293b}
+form,.row{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap}
+input[type=text]{flex:1;min-width:180px;padding:12px;border-radius:10px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;font-size:16px}
+button{padding:12px 18px;border:0;border-radius:10px;background:#2563eb;color:#fff;font-size:16px;cursor:pointer}
+button.red{background:#dc2626}button.grey{background:#334155}button:disabled{opacity:.5}
+#activity{background:#020617;border-radius:10px;padding:10px;height:200px;overflow:auto;font-size:14px;line-height:1.7}
+video{width:100%;max-height:320px;background:#000;border-radius:10px}
+#preview{max-width:100%;max-height:260px;border-radius:10px;display:none;margin-top:10px}
+.tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.tool{background:#1e293b;border-radius:10px;padding:12px}
+.note{color:#94a3b8;font-size:14px}
 </style></head><body><main>
 <h1>SHA ALI Agent</h1>
-<p class="sub">৩ মস্তিষ্ক মিলে উত্তর দেয় — Gemini + Groq + OpenRouter</p>
-<div id="log"><div class="msg bot">আসসালামু আলাইকুম ভাই! আমি SHA ALI Agent. কি কাজ করতে হবে বলো।</div></div>
-<form id="f"><input id="q" placeholder="এখানে লিখো..." autocomplete="off" autofocus>
-<button id="b" type="submit">পাঠাও</button></form>
+<p class="sub">চোখ 👁️ কান 👂 মুখ 👄 হাত ✋ পা 🦶 — ৩ মস্তিষ্ক: Gemini + Groq + OpenRouter</p>
+<section><h2>📞 কল সেকশন (কান + মুখ)</h2>
+<div class="row"><button id="callBtn">📞 কল শুরু করো</button>
+<button id="stopBtn" class="red" disabled>কল শেষ</button>
+<button id="speakTest" class="grey">🔊 স্পিকার টেস্ট</button></div>
+<p class="note" id="callStatus">কল শুরু করলে মাইকে কথা বলবা, আমি শুনে মুখে উত্তর দেবো। মাইক শুধু https-এ চলে।</p></section>
+<section><h2>👁️ চোখ (ক্যামেরা + ছবি)</h2>
+<video id="cam" autoplay playsinline muted></video>
+<div class="row"><button id="camBtn" class="grey">📷 ক্যামেরা চালু</button>
+<button id="shotBtn" disabled>📸 ছবি তুলে দেখাও</button>
+<label class="note">ছবি আপলোড: <input type="file" id="file" accept="image/*"></label></div>
+<img id="preview" alt="preview">
+<form id="visionForm"><input type="text" id="visionQ" placeholder="ছবি নিয়ে কি জানতে চাও? (খালি রাখলেও হবে)">
+<button type="submit">👁️ দেখো</button></form></section>
+<section><h2>💬 চ্যাট</h2>
+<div id="log"><div class="msg bot">আসসালামু আলাইকুম ভাই! আমি SHA ALI Agent. কি কাজ করতে হবে বলো। লিঙ্ক দিলে খুলে দেখবো।</div></div>
+<form id="f"><input type="text" id="q" placeholder="এখানে লিখো... বা লিঙ্ক দাও" autocomplete="off">
+<button id="b" type="submit">পাঠাও</button></form></section>
+<section><h2>🛠️ টুলস (হাত + পা)</h2>
+<div class="tools">
+<div class="tool">✋ <b>Browser</b><br><span class="note">লিঙ্ক খুলে title+লেখা আনে</span></div>
+<div class="tool">👁️ <b>Vision</b><br><span class="note">Gemini দিয়ে ছবি দেখে</span></div>
+<div class="tool">👂 <b>কান</b><br><span class="note">মাইকে বাংলা শোনে</span></div>
+<div class="tool">👄 <b>মুখ</b><br><span class="note">স্পিকারে বলে</span></div>
+<div class="tool">🧠 <b>৩ মস্তিষ্ক</b><br><span class="note">ভোট দিয়ে সেরা উত্তর</span></div>
+<div class="tool">🦶 <b>Sheet কাজ</b><br><span class="note">অফলাইনে sheet ধরে কাজ</span></div>
+<div class="tool">👃 <b>নাক</b><br><span class="note">এখনো গন্ধের সেন্সর নাই — সত্যি কথা</span></div>
+</div>
+<form id="browserForm"><input type="text" id="url" placeholder="ওয়েবসাইটের লিঙ্ক দাও, যেমন example.com">
+<button type="submit">🌐 খোলো</button></form></section>
+<section><h2>🔴 লাইভ কাজ (সব দেখতে পারবা)</h2><div id="activity">লোড হচ্ছে...</div></section>
 <script>
-const log=document.getElementById('log'),q=document.getElementById('q'),b=document.getElementById('b');
-function add(t,c){const d=document.createElement('div');d.className='msg '+c;d.textContent=t;log.appendChild(d);d.scrollIntoView();return d;}
-document.getElementById('f').onsubmit=async e=>{e.preventDefault();
- const m=q.value.trim();if(!m)return;q.value='';add(m,'me');b.disabled=true;
- const wait=add('ভাবতেছি...','bot');
- try{const r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:m})});
-  const d=await r.json();wait.textContent=d.ok?d.text:('ভুল: '+(d.error||'উত্তর আসে নাই'));}
- catch(err){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';}
- b.disabled=false;q.focus();};
-</script></main></body></html>"""
+const $=id=>document.getElementById(id);const log=$('log');
+function add(t,c){const d=document.createElement('div');d.className='msg '+c;d.textContent=t;log.appendChild(d);log.scrollTop=log.scrollHeight;return d;}
+async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return r.json();}
+function speak(text){try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(text);u.lang='bn-BD';u.rate=1.1;
+const v=speechSynthesis.getVoices().find(v=>v.lang&&v.lang.startsWith('bn'));if(v)u.voice=v;speechSynthesis.speak(u);}catch(e){}}
+$('speakTest').onclick=()=>speak('আসসালামু আলাইকুম ভাই, আমি SHA ALI Agent, শুনতে পাচ্ছো?');
+async function ask(m,say){add(m,'me');const wait=add('ভাবতেছি...','bot');
+try{const d=await post('/chat',{message:m});const t=d.ok?d.text:('ভুল: '+(d.error||'উত্তর আসে নাই'));wait.textContent=t;if(say&&d.ok)speak(t);return t;}
+catch(e){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';return '';}}
+$('f').onsubmit=async e=>{e.preventDefault();const m=$('q').value.trim();if(!m)return;$('q').value='';$('b').disabled=true;await ask(m,false);$('b').disabled=false;$('q').focus();};
+let rec=null,calling=false;const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+function listen(){if(!calling)return;rec=new SR();rec.lang='bn-BD';rec.interimResults=false;
+rec.onresult=async e=>{const t=e.results[0][0].transcript;$('callStatus').textContent='শুনলাম: '+t;
+await ask(t,true);$('callStatus').textContent='উত্তর দিলাম, আবার বলো...';
+const wait=setInterval(()=>{if(!speechSynthesis.speaking){clearInterval(wait);listen();}},400);};
+rec.onerror=e=>{$('callStatus').textContent='মাইক ভুল: '+e.error+' (https + মাইক অনুমতি লাগবে)';if(calling)setTimeout(listen,1200);};
+try{rec.start();$('callStatus').textContent='👂 শুনতেছি... বলো';}catch(e){}}
+$('callBtn').onclick=()=>{if(!SR){$('callStatus').textContent='এই ব্রাউজারে মাইক শোনা চলে না — Chrome ব্যবহার করো।';return;}
+calling=true;$('callBtn').disabled=true;$('stopBtn').disabled=false;speak('বলো ভাই, শুনতেছি');setTimeout(listen,900);};
+$('stopBtn').onclick=()=>{calling=false;try{rec&&rec.stop()}catch(e){}speechSynthesis.cancel();
+$('callBtn').disabled=false;$('stopBtn').disabled=true;$('callStatus').textContent='কল শেষ।';};
+let imageData='';
+$('camBtn').onclick=async()=>{try{const s=await navigator.mediaDevices.getUserMedia({video:true,audio:false});
+$('cam').srcObject=s;$('shotBtn').disabled=false;$('camBtn').textContent='📷 ক্যামেরা চালু আছে';}
+catch(e){add('ক্যামেরা চালু হয় নাই: '+e.message+' (https + অনুমতি লাগবে)','bot');}};
+$('shotBtn').onclick=()=>{const v=$('cam'),c=document.createElement('canvas');
+c.width=v.videoWidth||640;c.height=v.videoHeight||480;c.getContext('2d').drawImage(v,0,0,c.width,c.height);
+imageData=c.toDataURL('image/jpeg',0.85);$('preview').src=imageData;$('preview').style.display='block';
+add('📸 ছবি তোলা হইছে, এখন দেখো চাপ দাও','bot');};
+$('file').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();
+r.onload=()=>{imageData=r.result;$('preview').src=imageData;$('preview').style.display='block';};r.readAsDataURL(f);};
+$('visionForm').onsubmit=async e=>{e.preventDefault();
+if(!imageData){add('আগে ছবি তোলো বা আপলোড করো','bot');return;}
+const wait=add('👁️ ছবি দেখতেছি...','bot');
+try{const d=await post('/vision',{image:imageData,prompt:$('visionQ').value.trim()});
+wait.textContent=d.ok?d.text:('ভুল: '+(d.error||'দেখা গেল না'));if(d.ok)speak(d.text);}
+catch(err){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';}};
+$('browserForm').onsubmit=async e=>{e.preventDefault();const u=$('url').value.trim();if(!u)return;
+const wait=add('🌐 খুলতেছি: '+u,'bot');
+try{const d=await post('/browser',{url:u});
+wait.textContent=d.ok?('📄 '+d.title+'\n'+d.url+'\n\n'+d.text.slice(0,800)):('ভুল: '+d.error);}
+catch(err){wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';}};
+let since=0;const act=$('activity');act.textContent='';
+async function poll(){try{const r=await fetch('/activity?since='+since);const d=await r.json();
+for(const ev of d.events){since=Math.max(since,ev.id);const div=document.createElement('div');
+div.textContent=ev.time+'  '+ev.text;act.appendChild(div);}act.scrollTop=act.scrollHeight;}catch(e){}}
+poll();setInterval(poll,1500);
+</script></main></body></html>
+"""
 
 class Handler(BaseHTTPRequestHandler):
     def _send(self, code, body, ctype="application/json; charset=utf-8"):
@@ -213,27 +379,53 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
+        path = urllib.parse.urlparse(self.path).path
+        if path in ("/", "/index.html"):
             self._send(200, HOME_HTML, "text/html; charset=utf-8")
-        elif self.path == "/health":
+        elif path == "/health":
             self._send(200, json.dumps({"ok": True, "agent": "SHA ALI Agent",
+                "features": ["call-voice-in-out", "camera", "vision", "browser", "live-activity", "tools"],
                 "keys": {p: len(keys_for(p)) for p in ("gemini", "groq", "openrouter")}}))
+        elif path == "/activity":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try: since = int(qs.get("since", ["0"])[0])
+            except Exception: since = 0
+            self._send(200, json.dumps({"ok": True, "events": activity_since(since)}, ensure_ascii=False))
         else:
             self._send(404, json.dumps({"ok": False, "error": "not found"}))
 
     def do_POST(self):
-        if self.path != "/chat":
+        if self.path not in ("/chat", "/browser", "/vision"):
             return self._send(404, json.dumps({"ok": False, "error": "not found"}))
+        limit = 7_000_000 if self.path == "/vision" else 20000
         try:
-            length = min(int(self.headers.get("Content-Length") or 0), 20000)
+            length = min(int(self.headers.get("Content-Length") or 0), limit)
             payload = json.loads(self.rfile.read(length) or b"{}")
-            message = str(payload.get("message", "")).strip()
         except Exception:
             return self._send(400, json.dumps({"ok": False, "error": "ভুল request"}))
+        if self.path == "/browser":
+            return self._send(200, json.dumps(browser_open(payload.get("url", "")), ensure_ascii=False))
+        if self.path == "/vision":
+            prompt = str(payload.get("prompt", "")).strip() or "এই ছবিতে কি আছে বাংলায় বলো।"
+            result = vision_ask(str(payload.get("image", "")), prompt)
+            if result.get("ok"):
+                memory_save({"task": "ছবি: " + prompt, "ans": result.get("text", ""), "time": int(time.time())})
+            return self._send(200, json.dumps(result, ensure_ascii=False))
+        message = str(payload.get("message", "")).strip()
         if not message:
             return self._send(400, json.dumps({"ok": False, "error": "message খালি"}))
-        result = ensemble(message)
+        log_event(f"💬 তুমি বললা: {message[:200]}")
+        url_m = re.search(r"https?://\S+|(?:www\.)?[\w-]+\.(?:com|net|org|io|app|bd|ai|co)(?:/\S*)?", message)
+        if url_m and (len(message) < 200):
+            page = browser_open(url_m.group(0))
+            if page.get("ok"):
+                result = {"ok": True, "text": f"📄 {page['title']}\n{page['url']}\n\n{page['text'][:1200]}"}
+            else:
+                result = page
+        else:
+            result = ensemble(message)
         if result.get("ok"):
+            log_event(f"🤖 উত্তর: {str(result.get('text',''))[:200]}")
             memory_save({"task": message, "ans": result.get("text", ""), "time": int(time.time())})
         self._send(200, json.dumps(result, ensure_ascii=False))
 
@@ -255,5 +447,6 @@ def serve():
 if __name__ == "__main__":
     print("SHA ALI Agent চালু. Gemini key:", len(keys_for("gemini")),
           "Groq:", len(keys_for("groq")), "OpenRouter:", len(keys_for("openrouter")))
+    log_event("🚀 SHA ALI Agent চালু — চোখ কান মুখ হাত সব তৈরি")
     threading.Thread(target=poll_loop, daemon=True).start()
     serve()

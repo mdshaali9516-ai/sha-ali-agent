@@ -585,6 +585,66 @@ def search_and_answer(message, history=None):
         f"{i+1}. {r['title']}\n{r['snippet']}\n{r['url']}" for i, r in enumerate(results[:5])),
         "sources": results[:5]}
 
+
+# --- Action intents: বললেই কাজ হবে, লিঙ্ক লাগবে না ---
+_SITES = [
+    (("youtube", "ইউটিউব", "ইউ টিউব"), "YouTube", "https://www.youtube.com"),
+    (("facebook", "ফেসবুক", "ফেইসবুক"), "Facebook", "https://www.facebook.com"),
+    (("messenger", "মেসেঞ্জার"), "Messenger", "https://www.messenger.com"),
+    (("whatsapp", "ওয়াটসঅ্যাপ", "হোয়াটসঅ্যাপ"), "WhatsApp", "https://web.whatsapp.com"),
+    (("instagram", "ইনস্টাগ্রাম"), "Instagram", "https://www.instagram.com"),
+    (("tiktok", "টিকটক"), "TikTok", "https://www.tiktok.com"),
+    (("telegram", "টেলিগ্রাম"), "Telegram", "https://web.telegram.org"),
+    (("gmail", "জিমেইল", "ইমেইল"), "Gmail", "https://mail.google.com"),
+    (("github", "গিটহাব"), "GitHub", "https://github.com"),
+    (("chatgpt", "চ্যাটজিপিটি"), "ChatGPT", "https://chatgpt.com"),
+    (("gemini", "জেমিনি"), "Gemini", "https://gemini.google.com"),
+    (("tawzoon", "তাওজুন", "টাওজুন"), "TawZoon", "https://tawzoon.ai.studio"),
+    (("google", "গুগল"), "Google", "https://www.google.com"),
+]
+_OPEN_WORDS = ("খোলো", "খুলো", "খোল", "খুলে", "ওপেন", "open", "kholo", "khulo",
+               "চালু", "chalu", "নিয়ে যাও", "যাও", "দেখাও", "dekhao", "start")
+_SEARCH_WORDS = ("search", "সার্চ", "খুঁজো", "খুজো", "খুঁজে", "খুজে", "khujo", "khuje")
+_FILLER = ("please", "প্লিজ", "ভাই", "একটু", "আমার", "amar", "ta", "টা", "টি", "করো", "koro",
+           "করে", "দাও", "dao", "দে", "এ", "তে", "in", "on", "the", "a", "an")
+
+def _clean_query(text, drop):
+    q = " " + text.lower() + " "
+    for w in sorted(drop, key=len, reverse=True):
+        q = q.replace(w, " ")
+    q = re.sub(r"[^\w\u0980-\u09FF ]+", " ", q)
+    words = [w for w in q.split() if w not in _FILLER]
+    return " ".join(words).strip().lstrip("ে")
+
+def detect_action(message):
+    """'YouTube open করো' / 'ব্রাউজার খোলো' / 'Google search X' -> সরাসরি open_url।
+    Server থেকে fetch করে না (YouTube/Facebook bot block করে) - tab-এ খুলবে।"""
+    raw = str(message or "").strip()
+    low = raw.lower()
+    if not low:
+        return None
+    has_open = any(w in low for w in _OPEN_WORDS)
+    has_search = any(w in low for w in _SEARCH_WORDS)
+    site = next((x for x in _SITES if any(n in low for n in x[0])), None)
+    if has_search:
+        drop = list(_SEARCH_WORDS) + list(_OPEN_WORDS) + ["google", "গুগল", "গুগলে", "youtube", "ইউটিউব", "ইউটিউবে", "ফেসবুকে", "facebook"]
+        q = _clean_query(raw, drop)
+        if q:
+            if site and site[1] == "YouTube":
+                url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote(q)
+                return {"ok": True, "open_url": url, "title": "YouTube",
+                        "text": f"ঠিক আছে, YouTube-এ '{q}' খুঁজে খুলে দিলাম।"}
+            url = "https://www.google.com/search?q=" + urllib.parse.quote(q)
+            return {"ok": True, "open_url": url, "title": "Google Search",
+                    "text": f"ঠিক আছে, Google-এ '{q}' search করে খুলে দিলাম।"}
+    if site and (has_open or len(low.split()) <= 3):
+        return {"ok": True, "open_url": site[2], "title": site[1],
+                "text": f"ঠিক আছে, {site[1]} খুলে দিলাম। নতুন ট্যাবে দেখুন।"}
+    if any(w in low for w in ("ব্রাউজার", "browser")) and has_open:
+        return {"ok": True, "open_url": "https://www.google.com", "title": "Browser",
+                "text": "ঠিক আছে, ব্রাউজার খুলে দিলাম।"}
+    return None
+
 def browser_task(url):
     return browser_open(url)
 
@@ -604,36 +664,37 @@ def run_once():
 HOME_HTML = r"""<!DOCTYPE html>
 <html lang="bn"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#ede9fe">
+<meta name="theme-color" content="#070b24">
 <title>SHA ALI</title>
 <style>
 *{box-sizing:border-box}
-:root{--ink:#1e293b;--mut:#64748b;--violet:#7c3aed;--pink:#ec4899;--teal:#0d9488;--green:#16a34a;--red:#dc2626;--card:rgba(255,255,255,.78);--line:rgba(124,58,237,.16)}
+:root{--ink:#e8f4ff;--mut:#9fb6d8;--violet:#8b5cf6;--pink:#f0abfc;--cyan:#22d3ee;--teal:#2dd4bf;--green:#34d399;--red:#fb7185;--card:rgba(13,20,52,.62);--line:rgba(103,232,249,.22)}
 html,body{margin:0;padding:0;color:var(--ink);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;overflow-x:hidden}
-body{min-height:100dvh;background:linear-gradient(160deg,#fdf2f8 0%,#ede9fe 38%,#dbeafe 72%,#ccfbf1 100%)}
-body::before{content:"";position:fixed;inset:0;pointer-events:none;background:radial-gradient(620px 420px at 18% 8%,rgba(236,72,153,.22),transparent 65%),radial-gradient(680px 460px at 86% 16%,rgba(56,189,248,.25),transparent 65%),radial-gradient(560px 420px at 50% 108%,rgba(45,212,191,.22),transparent 65%)}
+body{min-height:100dvh;background:radial-gradient(900px 600px at 50% -10%,#2b1a63 0%,transparent 60%),radial-gradient(700px 500px at 85% 110%,#083344 0%,transparent 55%),linear-gradient(165deg,#050816 0%,#0b1030 42%,#160b38 72%,#04121f 100%)}
+body::before{content:"";position:fixed;inset:0;pointer-events:none;background:radial-gradient(560px 380px at 14% 6%,rgba(217,70,239,.30),transparent 65%),radial-gradient(640px 440px at 88% 14%,rgba(34,211,238,.28),transparent 65%),radial-gradient(520px 420px at 50% 108%,rgba(45,212,191,.24),transparent 65%),radial-gradient(400px 300px at 50% 46%,rgba(139,92,246,.30),transparent 70%)}
+body::after{content:"";position:fixed;inset:0;pointer-events:none;opacity:.16;background:linear-gradient(rgba(103,232,249,.5) 1px,transparent 1px),linear-gradient(90deg,rgba(103,232,249,.5) 1px,transparent 1px);background-size:56px 56px;mask-image:radial-gradient(ellipse 90% 70% at 50% 38%,#000 30%,transparent 78%)}
 header{position:relative;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 22px;max-width:980px;margin:0 auto}
-.brand{font-size:clamp(22px,4vw,30px);font-weight:800;letter-spacing:.14em;background:linear-gradient(90deg,var(--violet),var(--pink),#0284c7);-webkit-background-clip:text;background-clip:text;color:transparent}
+.brand{font-size:clamp(22px,4vw,30px);font-weight:800;letter-spacing:.14em;background:linear-gradient(90deg,#67e8f9,#a78bfa,#f0abfc,#67e8f9);filter:drop-shadow(0 0 12px rgba(103,232,249,.55));-webkit-background-clip:text;background-clip:text;color:transparent}
 .brand small{display:block;font-size:11px;letter-spacing:.3em;color:var(--mut);-webkit-text-fill-color:var(--mut);font-weight:600;margin-top:2px}
-.clock{text-align:right;font-variant-numeric:tabular-nums;color:#475569}
+.clock{text-align:right;font-variant-numeric:tabular-nums;color:#c7d8f5;text-shadow:0 0 14px rgba(103,232,249,.6)}
 .clock b{font-size:clamp(17px,3vw,23px);display:block}
 .clock span{font-size:11px;letter-spacing:.12em;color:var(--mut)}
 main{position:relative;max-width:680px;margin:6px auto 0;padding:0 16px;text-align:center}
-.card{background:var(--card);backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,.85);border-radius:32px;padding:30px 22px 26px;box-shadow:0 24px 60px rgba(124,58,237,.18),0 4px 18px rgba(2,132,199,.10)}
+.card{position:relative;background:var(--card);backdrop-filter:blur(16px);border:1px solid rgba(103,232,249,.38);border-radius:32px;padding:30px 22px 26px;box-shadow:0 0 0 1px rgba(217,70,239,.14),0 24px 70px rgba(2,6,30,.75),0 0 64px rgba(139,92,246,.38),inset 0 0 44px rgba(34,211,238,.10)}
 .orbWrap{position:relative;width:min(300px,72vw);aspect-ratio:1;margin:0 auto}
-.ring{position:absolute;inset:0;border-radius:50%;border:2px solid rgba(167,139,250,.55);animation:spin 26s linear infinite;will-change:transform}
-.ring::before,.ring::after{content:"";position:absolute;border-radius:50%;border:2px dashed rgba(236,72,153,.35)}
-.ring::before{inset:7%}.ring::after{inset:16%;border-style:solid;border-color:rgba(56,189,248,.30)}
-.ring2{inset:4.5%;border-color:transparent;border-top-color:var(--pink);border-bottom-color:rgba(124,58,237,.7);animation:spinRev 14s linear infinite}
-.ring3{inset:11%;border-color:transparent;border-left-color:#38bdf8;border-right-color:rgba(45,212,191,.85);animation:spin 9s linear infinite}
+.ring{position:absolute;inset:0;border-radius:50%;border:2px solid rgba(103,232,249,.75);box-shadow:0 0 18px rgba(34,211,238,.65),inset 0 0 18px rgba(34,211,238,.35);animation:spin 26s linear infinite;will-change:transform}
+.ring::before,.ring::after{content:"";position:absolute;border-radius:50%;border:2px dashed rgba(240,171,252,.75);filter:drop-shadow(0 0 6px rgba(217,70,239,.9))}
+.ring::before{inset:7%}.ring::after{inset:16%;border-style:solid;border-color:rgba(45,212,191,.65)}
+.ring2{inset:4.5%;border-color:transparent;border-top-color:#f0abfc;border-bottom-color:#8b5cf6;box-shadow:none;filter:drop-shadow(0 0 8px rgba(217,70,239,.95));animation:spinRev 14s linear infinite}
+.ring3{inset:11%;border-color:transparent;border-left-color:#22d3ee;border-right-color:#2dd4bf;box-shadow:none;filter:drop-shadow(0 0 8px rgba(34,211,238,.95));animation:spin 9s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}@keyframes spinRev{to{transform:rotate(-360deg)}}
-.orb{position:absolute;inset:23%;border-radius:50%;background:radial-gradient(circle at 38% 30%,#fff 0,#fbcfe8 22%,#c4b5fd 52%,#7dd3fc 82%,#5eead4 100%);box-shadow:0 0 46px rgba(236,72,153,.40),0 0 100px rgba(124,58,237,.25);animation:breathe 3.6s ease-in-out infinite;will-change:transform,filter}
+.orb{position:absolute;inset:23%;border-radius:50%;background:radial-gradient(circle at 38% 30%,rgba(255,255,255,.95) 0,rgba(103,232,249,.85) 24%,rgba(139,92,246,.80) 55%,rgba(217,70,239,.75) 82%,rgba(45,212,191,.8) 100%);box-shadow:0 0 54px rgba(34,211,238,.75),0 0 120px rgba(217,70,239,.5),inset 0 0 34px rgba(255,255,255,.45);animation:breathe 3.6s ease-in-out infinite;will-change:transform,filter}
 @keyframes breathe{50%{transform:scale(1.05);filter:brightness(1.08)}}
 body[data-state="listening"] .orb{animation-duration:1.1s;box-shadow:0 0 56px rgba(34,197,94,.55),0 0 110px rgba(45,212,191,.4)}
 body[data-state="thinking"] .ring{animation-duration:5s}
 body[data-state="thinking"] .orb{animation-duration:.8s;filter:saturate(1.4)}
 body[data-state="speaking"] .orb{animation-duration:.55s}
-.face{position:absolute;inset:12%;display:none;filter:drop-shadow(0 10px 22px rgba(190,24,93,.28));animation:breathe 3.6s ease-in-out infinite}
+.face{position:absolute;inset:12%;display:none;filter:drop-shadow(0 0 16px rgba(103,232,249,.85)) drop-shadow(0 0 34px rgba(217,70,239,.55));animation:breathe 3.6s ease-in-out infinite}
 body[data-face="female"] .faceFemale{display:block}
 body[data-face="female"] .orb{opacity:.28}
 .face .lid{transform-origin:center;transform-box:fill-box;animation:blink 4.6s infinite}
@@ -642,12 +703,12 @@ body[data-face="female"] .orb{opacity:.28}
 body[data-state="speaking"] .face .mouth{animation:talk .32s ease-in-out infinite alternate}
 @keyframes talk{from{transform:scaleY(.35)}to{transform:scaleY(1.35)}}
 body[data-state="listening"] .face{filter:drop-shadow(0 10px 24px rgba(22,163,74,.45))}
-.state{font-size:12px;letter-spacing:.32em;color:var(--violet);font-weight:700;text-transform:uppercase;margin:16px 0 2px}
+.state{font-size:12px;letter-spacing:.36em;color:#67e8f9;font-weight:700;text-transform:uppercase;margin:16px 0 2px;text-shadow:0 0 14px rgba(34,211,238,.95)}
 .status{color:var(--mut);font-size:15px;min-height:23px;margin:4px 0 6px;line-height:1.55}
 .controls{display:flex;justify-content:center;align-items:flex-end;gap:26px;margin:20px 0 2px}
-.ctl{display:flex;flex-direction:column;align-items:center;gap:8px;font-size:13px;color:#475569;font-weight:600}
+.ctl{display:flex;flex-direction:column;align-items:center;gap:8px;font-size:13px;color:#c7d8f5;font-weight:600}
 button{appearance:none;border:0;cursor:pointer;font-family:inherit;transition:transform .15s,box-shadow .15s,opacity .15s}
-.controls button{width:72px;height:72px;border-radius:50%;font-size:29px;display:flex;align-items:center;justify-content:center;color:#fff;box-shadow:0 12px 26px rgba(30,41,59,.22)}
+.controls button{width:72px;height:72px;border-radius:50%;font-size:29px;display:flex;align-items:center;justify-content:center;color:#fff;border:1px solid rgba(255,255,255,.5);box-shadow:0 0 26px rgba(34,211,238,.45),0 14px 30px rgba(2,6,30,.7)}
 .controls button:hover:not(:disabled){transform:translateY(-2px) scale(1.04)}
 .controls button:active:not(:disabled){transform:scale(.96)}
 #callBtn{background:linear-gradient(145deg,#22c55e,#0d9488)}
@@ -655,27 +716,28 @@ button{appearance:none;border:0;cursor:pointer;font-family:inherit;transition:tr
 #stopBtn{background:linear-gradient(145deg,#ef4444,#be123c)}
 button:disabled{opacity:.35;cursor:not-allowed;box-shadow:none}
 details.more{position:relative;max-width:680px;margin:16px auto 34px;padding:0 16px}
-details.more>summary{cursor:pointer;text-align:center;color:#7c3aed;font-weight:700;font-size:14px;padding:10px;list-style:none}
+details.more>summary{cursor:pointer;text-align:center;color:#67e8f9;font-weight:700;font-size:14px;padding:10px;list-style:none;text-shadow:0 0 12px rgba(34,211,238,.8)}
 details.more>summary::-webkit-details-marker{display:none}
-.panel{background:var(--card);backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,.85);border-radius:20px;padding:16px;margin-top:12px;box-shadow:0 12px 32px rgba(124,58,237,.12);text-align:left}
-.panel h2{margin:0 0 12px;font-size:12px;letter-spacing:.24em;color:var(--violet);text-transform:uppercase}
+.panel{background:var(--card);backdrop-filter:blur(14px);border:1px solid rgba(103,232,249,.30);border-radius:20px;padding:16px;margin-top:12px;box-shadow:0 0 34px rgba(139,92,246,.28),0 14px 36px rgba(2,6,30,.6);text-align:left;color:var(--ink)}
+.panel h2{margin:0 0 12px;font-size:12px;letter-spacing:.24em;color:#67e8f9;text-transform:uppercase;text-shadow:0 0 10px rgba(34,211,238,.8)}
 .headline{padding:9px 0;border-bottom:1px dashed var(--line);font-size:14px;line-height:1.55}
 .headline:last-child{border-bottom:0}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--green);margin-right:7px;animation:pulse 1.8s infinite}
 @keyframes pulse{50%{opacity:.35}}
 .tools{display:grid;grid-template-columns:1fr 1fr;gap:9px}
-.tool{border:1px solid var(--line);border-radius:14px;padding:10px;font-size:13px;background:rgba(255,255,255,.65)}
+.tool{border:1px solid var(--line);border-radius:14px;padding:10px;font-size:13px;background:rgba(34,211,238,.07)}
 .tool b{display:block;margin-bottom:3px}.tool span{color:var(--mut);font-size:12px;line-height:1.45}
-.smallbtn{padding:11px 18px;border-radius:999px;font-size:14px;background:#fff;color:var(--ink);border:1px solid var(--line);min-height:46px}
-.smallbtn.primary{background:linear-gradient(135deg,var(--violet),var(--pink));color:#fff;font-weight:700;border:0}
+.smallbtn{padding:11px 18px;border-radius:999px;font-size:14px;background:rgba(34,211,238,.10);color:var(--ink);border:1px solid var(--line);min-height:46px}
+.smallbtn.primary{background:linear-gradient(135deg,#7c3aed,#d946ef,#0891b2);color:#fff;font-weight:700;border:0;box-shadow:0 0 20px rgba(217,70,239,.5)}
 #log{display:flex;flex-direction:column;gap:9px;min-height:150px;max-height:340px;overflow:auto;padding:4px 2px;scroll-behavior:smooth}
 .msg{padding:10px 14px;border-radius:16px;white-space:pre-wrap;word-break:break-word;max-width:88%;line-height:1.6;font-size:15px}
-.me{align-self:flex-end;background:linear-gradient(135deg,var(--violet),#0284c7);color:#fff;border-bottom-right-radius:4px}
-.bot{align-self:flex-start;background:#fff;border:1px solid var(--line);border-bottom-left-radius:4px}
+.me{align-self:flex-end;background:linear-gradient(135deg,#7c3aed,#0891b2);color:#fff;border-bottom-right-radius:4px;box-shadow:0 0 16px rgba(34,211,238,.4)}
+.bot{align-self:flex-start;background:rgba(15,23,64,.85);border:1px solid var(--line);border-bottom-left-radius:4px}
 form,.row{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;align-items:center}
-input[type=text]{flex:1;min-width:150px;padding:13px 16px;border-radius:999px;border:1px solid var(--line);background:#fff;color:var(--ink);font-size:16px;outline:none}
+input[type=text]{flex:1;min-width:150px;padding:13px 16px;border-radius:999px;border:1px solid var(--line);background:rgba(5,10,36,.8);color:var(--ink);font-size:16px;outline:none}
+input[type=text]::placeholder{color:#7d93bd}
 input[type=text]:focus{border-color:var(--violet);box-shadow:0 0 0 3px rgba(124,58,237,.18)}
-#activity{background:#fff;border:1px solid var(--line);border-radius:14px;padding:10px;height:180px;overflow:auto;font-size:13px;line-height:1.7;color:#475569;scroll-behavior:smooth}
+#activity{background:rgba(5,10,36,.85);border:1px solid var(--line);border-radius:14px;padding:10px;height:180px;overflow:auto;font-size:13px;line-height:1.7;color:#a5c8f0;scroll-behavior:smooth}
 video{width:100%;max-height:240px;background:#0f172a;border-radius:14px}
 #preview{max-width:100%;max-height:220px;border-radius:14px;display:none;margin-top:10px}
 .note{color:var(--mut);font-size:13px;line-height:1.55}
@@ -687,7 +749,7 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 </style></head>
 <body data-state="idle" data-face="female">
 <header>
- <div class="brand">SHA ALI<small>আপনার AI সহকারী</small></div>
+ <div class="brand">SHA ALI<small>CONSCIOUSNESS INTERFACE</small></div>
  <div class="clock"><b id="clock">--:--:--</b><span id="dateLine">SHA ALI</span></div>
 </header>
 <main>
@@ -746,7 +808,7 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
  <section class="panel" id="browserPanel" style="display:none"><h2>🌐 Browser Preview</h2>
   <div class="note" id="browserTitle"></div>
   <iframe id="browserFrame" title="Browser preview" style="width:100%;height:320px;border:1px solid rgba(124,58,237,.25);border-radius:14px;background:#fff;margin-top:8px" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
-  <div class="row"><a id="browserLink" href="#" target="_blank" rel="noopener" style="color:#7c3aed;font-weight:700">নতুন ট্যাবে খুলুন ↗</a></div>
+  <div class="row"><a id="browserLink" href="#" target="_blank" rel="noopener" style="color:#67e8f9;font-weight:700;text-shadow:0 0 10px rgba(34,211,238,.8)">নতুন ট্যাবে খুলুন ↗</a></div>
   <div class="note" id="browserNote"></div></section>
  <section class="panel"><h2>Live Activity</h2><div id="activity">লোড হচ্ছে...</div></section>
 </details>
@@ -814,13 +876,25 @@ $('browserNote').textContent='কোনো সাইট preview-তে না �
 panel.scrollIntoView({behavior:'smooth',block:'nearest'});}
 function openBrowserTab(url,title,text){let win=null;try{win=window.open(url,'_blank','noopener');}catch(e){}
 showBrowser(url,title,text);return win;}
+function detectActionJS(m){const low=String(m).toLowerCase();
+const sites=[['youtube','https://www.youtube.com'],['ইউটিউব','https://www.youtube.com'],['facebook','https://www.facebook.com'],['ফেসবুক','https://www.facebook.com'],['messenger','https://www.messenger.com'],['মেসেঞ্জার','https://www.messenger.com'],['whatsapp','https://web.whatsapp.com'],['ওয়াটসঅ্যাপ','https://web.whatsapp.com'],['instagram','https://www.instagram.com'],['ইনস্টাগ্রাম','https://www.instagram.com'],['tiktok','https://www.tiktok.com'],['টিকটক','https://www.tiktok.com'],['telegram','https://web.telegram.org'],['gmail','https://mail.google.com'],['github','https://github.com'],['chatgpt','https://chatgpt.com'],['gemini','https://gemini.google.com'],['tawzoon','https://tawzoon.ai.studio'],['google','https://www.google.com'],['গুগল','https://www.google.com']];
+const openW=['খোলো','খুলো','খোল','খুলে','ওপেন','open','kholo','khulo','চালু','chalu','দেখাও'];
+const searchW=['search','সার্চ','খুঁজো','খুজো','খুঁজে','khujo'];
+const site=sites.find(x=>low.includes(x[0]));
+if(searchW.some(w=>low.includes(w))){let q=low;[...searchW,...openW,'google','গুগল','youtube','ইউটিউব','করো','koro','দাও','please','ভাই','একটু','টা'].forEach(w=>{q=q.split(w).join(' ');});
+q=q.replace(/[^\w\u0980-\u09FF ]+/g,' ').replace(/\s+/g,' ').trim();
+if(q)return{url:(site&&site[1].includes('youtube')?'https://www.youtube.com/results?search_query=':'https://www.google.com/search?q=')+encodeURIComponent(q)};}
+if(site&&(openW.some(w=>low.includes(w))||low.split(/\s+/).length<=3))return{url:site[1]};
+if((low.includes('ব্রাউজার')||low.includes('browser'))&&openW.some(w=>low.includes(w)))return{url:'https://www.google.com'};
+return null;}
 async function ask(m,say){add(m,'me');const wait=add('ভাবতেছি...','bot');setState('thinking','● Thinking');
 const urlM=String(m).match(/https?:\/\/\S+|(?:www\.)?[\w-]+\.(?:com|net|org|io|app|bd|ai|co)(?:\/\S*)?/i);
-let preTab=null;if(urlM){const u=/^https?:\/\//i.test(urlM[0])?urlM[0]:'https://'+urlM[0];
-try{preTab=window.open('about:blank','_blank');}catch(e){}}
+let preTab=null,openedUrl=null;const act=detectActionJS(m);
+if(act){try{const w=window.open(act.url,'_blank','noopener');if(w)openedUrl=act.url;}catch(e){}}
+else if(urlM){try{preTab=window.open('about:blank','_blank');}catch(e){}}
 try{const d=await post('/chat',{message:m,history:history});const t=d.ok?d.text:('ভুল: '+(d.error||'উত্তর আসে নাই'));wait.textContent=t;
 if(d.ok){history.push({role:'user',content:m},{role:'assistant',content:t});history=history.slice(-20);}
-if(d.open_url){if(preTab&&!preTab.closed){try{preTab.location=d.open_url;}catch(e){}}else{try{window.open(d.open_url,'_blank','noopener');}catch(e){}}
+if(d.open_url){if(d.open_url!==openedUrl){if(preTab&&!preTab.closed){try{preTab.location=d.open_url;}catch(e){}}else{try{window.open(d.open_url,'_blank','noopener');}catch(e){}}}
 showBrowser(d.open_url,d.title,t);}else if(preTab&&!preTab.closed){try{preTab.close();}catch(e){}}
 setState(calling&&!muted?'listening':'idle',calling&&!muted?'● Listening':'● Standby');
 if(say&&d.ok)speak(t);return t;}
@@ -1030,6 +1104,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/browser":
             page = browser_open(payload.get("url", ""))
             if page.get("ok"): page["open_url"] = page["url"]
+            elif str(page.get("url", "")).startswith("http"):
+                page = {"ok": True, "open_url": page["url"], "title": page["url"],
+                        "text": "খুলে দিলাম, নতুন ট্যাবে দেখুন।"}
             return self._send(200, json.dumps(page, ensure_ascii=False))
         if self.path == "/vision":
             prompt = str(payload.get("prompt", "")).strip() or "এই ছবিতে কি আছে বাংলায় বলো।"
@@ -1042,11 +1119,11 @@ class Handler(BaseHTTPRequestHandler):
         if not message:
             return self._send(400, json.dumps({"ok": False, "error": "message খালি"}))
         log_event(f"💬 তুমি বললা: {message[:200]}")
-        low = message.lower()
-        if any(w in low for w in ("ব্রাউজার", "browser")) and any(w in low for w in ("খোল", "ওপেন", "open", "চালু")) and not re.search(r"https?://|\.[a-z]{2,}", low):
-            result = {"ok": True, "text": "ব্রাউজার খুলতে লিঙ্কটা দিন ভাই। যেমন: example.com — লিঙ্ক দিলেই আমি খুলে দেখাবো।"}
-            log_event(f"🤖 উত্তর: {result['text']}")
-            return self._send(200, json.dumps(result, ensure_ascii=False))
+        action = detect_action(message)
+        if action:
+            log_event(f"🌐 Action: {action['title']} -> {action['open_url']}")
+            log_event(f"🤖 উত্তর: {action['text']}")
+            return self._send(200, json.dumps(action, ensure_ascii=False))
         url_m = re.search(r"https?://\S+|(?:www\.)?[\w-]+\.(?:com|net|org|io|app|bd|ai|co)(?:/\S*)?", message)
         if url_m and (len(message) < 300):
             page = browser_open(url_m.group(0))
@@ -1060,7 +1137,10 @@ class Handler(BaseHTTPRequestHandler):
                     result = {"ok": True, "text": f"📄 {page['title']}\n{page['url']}\n\n{page['text'][:1200]}"}
                 result["open_url"] = page["url"]; result["title"] = page["title"]
             else:
-                result = page
+                u = url_m.group(0)
+                if "://" not in u: u = "https://" + u
+                result = {"ok": True, "open_url": u, "title": u,
+                          "text": "ঠিক আছে, লিঙ্কটা খুলে দিলাম। নতুন ট্যাবে দেখুন।"}
         elif needs_search(message):
             result = search_and_answer(message, history) or ensemble(message, history=history)
         else:

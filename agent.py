@@ -625,6 +625,24 @@ def detect_action(message):
     low = raw.lower()
     if not low:
         return None
+    # --- Page-এর ভিতরের কাজ: scroll / click / type (extension tab-এ চলবে) ---
+    if any(w in low for w in ("scroll","স্ক্রল","স্ক্রোল","নিচে যাও","নিচে নামো","উপরে যাও","উপরে ওঠো","niche jao","upore jao","নিচে","উপরে")):
+        direction = "up" if any(w in low for w in ("up","উপরে","upore")) else "down"
+        n = 3 if any(w in low for w in ("অনেক","beshi","বেশি","3","৩")) else 1
+        return {"ok":True,"title":"Scroll","ext_cmd":{"action":"scroll","direction":direction,"sections":n},
+                "text":"ঠিক আছে, "+("উপরে" if direction=="up" else "নিচে")+" scroll করতেছি।"}
+    m = re.search(r"(?:click|ক্লিক|chap|চাপ)\s+(.+)", low)
+    if m:
+        target=_clean_query(m.group(1), ["করো","koro","দাও","please","ভাই","একটু"])
+        if target:
+            return {"ok":True,"title":"Click","ext_cmd":{"action":"click","text":target},
+                    "text":f"ঠিক আছে, '{target}'-এ click করতেছি।"}
+    m = re.search(r"(?:type|লেখো|লিখো|lekho|likho)\s+(.+)", low)
+    if m:
+        val=m.group(1).strip(" ।.")
+        if val:
+            return {"ok":True,"title":"Type","ext_cmd":{"action":"type","value":val,"enter":False},
+                    "text":f"ঠিক আছে, লিখতেছি: {val}"}
     has_open = any(w in low for w in _OPEN_WORDS)
     has_search = any(w in low for w in _SEARCH_WORDS)
     site = next((x for x in _SITES if any(n in low for n in x[0])), None)
@@ -636,6 +654,10 @@ def detect_action(message):
                 url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote(q)
                 return {"ok": True, "open_url": url, "title": "YouTube",
                         "text": f"ঠিক আছে, YouTube-এ '{q}' খুঁজে খুলে দিলাম।"}
+            if site and site[1] == "Facebook":
+                return {"ok":True,"title":"Facebook Search","ext_cmd":{"action":"steps","steps":[
+                    {"action":"click","text":"Search Facebook"},{"action":"type","value":q,"enter":True}]},
+                    "text":f"ঠিক আছে, Facebook-এ '{q}' search করতেছি।"}
             url = "https://www.google.com/search?q=" + urllib.parse.quote(q)
             return {"ok": True, "open_url": url, "title": "Google Search",
                     "text": f"ঠিক আছে, Google-এ '{q}' search করে খুলে দিলাম।"}
@@ -910,7 +932,7 @@ window.addEventListener('message',e=>{if(e.source!==window||!e.data)return;const
 if(d.type==='SHA_ALI_EXTENSION_READY')updateExtUI();
 else if(d.type==='SHA_ALI_AGENT_RESULT'&&extPending[d.id]){const r=extPending[d.id];delete extPending[d.id];r(d.result||{ok:false});}
 else if(d.type==='SHA_ALI_AGENT_STATUS'&&d.status)browserStep('Extension: '+d.status);});
-function pingExtension(){try{window.postMessage({type:'SHA_ALI_AGENT_PING'},'*');}catch(e){}updateExtUI();}
+function pingExtension(){try{window.postMessage({type:'SHA_ALI_AGENT_PING'},'*');if(agentControl)window.postMessage({type:'SHA_ALI_AGENT_CONTROL',on:true},'*');}catch(e){}updateExtUI();}
 pingExtension();setInterval(pingExtension,3000);
 function showBrowser(url,title,text){const panel=$('browserPanel');panel.style.display='block';
 $('browserTitle').textContent=title||url;$('addrText').textContent=url;
@@ -939,6 +961,9 @@ function detectActionJS(m){const low=String(m).toLowerCase();
 const sites=[['youtube','https://www.youtube.com'],['ইউটিউব','https://www.youtube.com'],['facebook','https://www.facebook.com'],['ফেসবুক','https://www.facebook.com'],['messenger','https://www.messenger.com'],['মেসেঞ্জার','https://www.messenger.com'],['whatsapp','https://web.whatsapp.com'],['ওয়াটসঅ্যাপ','https://web.whatsapp.com'],['instagram','https://www.instagram.com'],['ইনস্টাগ্রাম','https://www.instagram.com'],['tiktok','https://www.tiktok.com'],['টিকটক','https://www.tiktok.com'],['telegram','https://web.telegram.org'],['gmail','https://mail.google.com'],['github','https://github.com'],['chatgpt','https://chatgpt.com'],['gemini','https://gemini.google.com'],['tawzoon','https://tawzoon.ai.studio'],['google','https://www.google.com'],['গুগল','https://www.google.com']];
 const openW=['খোলো','খুলো','খোল','খুলে','ওপেন','open','kholo','khulo','চালু','chalu','দেখাও'];
 const searchW=['search','সার্চ','খুঁজো','খুজো','খুঁজে','khujo'];
+if(/scroll|স্ক্রল|স্ক্রোল|নিচে|উপরে|niche|upore/.test(low))return{cmd:{action:'scroll',direction:/up|উপরে|upore/.test(low)?'up':'down',sections:/অনেক|বেশি|beshi|3|৩/.test(low)?3:1}};
+let cm=low.match(/(?:click|ক্লিক|চাপ)\s+(.+)/);if(cm)return{cmd:{action:'click',text:cm[1].replace(/করো|koro|দাও|please|ভাই|একটু/g,' ').trim()}};
+let tm=low.match(/(?:type|লেখো|লিখো|lekho|likho)\s+(.+)/);if(tm)return{cmd:{action:'type',value:tm[1].trim(),enter:false}};
 const site=sites.find(x=>low.includes(x[0]));
 if(searchW.some(w=>low.includes(w))){let q=low;[...searchW,...openW,'google','গুগল','youtube','ইউটিউব','করো','koro','দাও','please','ভাই','একটু','টা'].forEach(w=>{q=q.split(w).join(' ');});
 q=q.replace(/[^\w\u0980-\u09FF ]+/g,' ').replace(/\s+/g,' ').trim();
@@ -950,10 +975,12 @@ async function ask(m,say){add(m,'me');const wait=add('ভাবতেছি...',
 const urlM=String(m).match(/https?:\/\/\S+|(?:www\.)?[\w-]+\.(?:com|net|org|io|app|bd|ai|co)(?:\/\S*)?/i);
 let preTab=null,openedUrl=null,extSentUrl=null;const act=agentControl?detectActionJS(m):null;
 if(!agentControl&&(detectActionJS(m)||urlM)){wait.textContent='✋ Agent Control OFF আছে — আপনি control-এ আছেন। কাজ করাতে উপরের বাটনে ON করুন।';setState('idle','● Standby');return wait.textContent;}
-if(act){if(extReady()){extSentUrl=act.url;sendExtCommand({action:'open',url:act.url}).then(r=>browserStep(r&&r.ok?'✅ আপনার browser-এ খোলা শেষ: '+act.url:'⚠️ Extension পারে নাই: '+((r&&r.error)||'')));openedUrl=act.url;}else{try{const w=window.open(act.url,'_blank','noopener');if(w)openedUrl=act.url;}catch(e){}}}
+if(act&&act.cmd){if(extReady()){sendExtCommand(act.cmd).then(r=>browserStep(r&&r.ok?'✅ কাজ শেষ: '+act.cmd.action:'⚠️ হয় নাই: '+((r&&r.error)||'')));}else browserStep('⚠️ Extension নাই — scroll/click করতে extension install করুন।');}
+else if(act){if(extReady()){extSentUrl=act.url;sendExtCommand({action:'open',url:act.url}).then(r=>browserStep(r&&r.ok?'✅ আপনার browser-এ খোলা শেষ: '+act.url:'⚠️ Extension পারে নাই: '+((r&&r.error)||'')));openedUrl=act.url;}else{try{const w=window.open(act.url,'_blank','noopener');if(w)openedUrl=act.url;}catch(e){}}}
 else if(urlM){try{preTab=window.open('about:blank','_blank');}catch(e){}}
 try{const d=await post('/chat',{message:m,history:history});const t=d.ok?d.text:('ভুল: '+(d.error||'উত্তর আসে নাই'));wait.textContent=t;
 if(d.ok){history.push({role:'user',content:m},{role:'assistant',content:t});history=history.slice(-20);}
+if(d.ext_cmd&&agentControl&&!act){if(extReady())sendExtCommand(d.ext_cmd).then(r=>browserStep(r&&r.ok?'✅ কাজ শেষ':'⚠️ হয় নাই: '+((r&&r.error)||'')));else browserStep('⚠️ Extension নাই।');}
 if(d.open_url&&agentControl){if(d.open_url!==openedUrl&&d.open_url!==extSentUrl){if(extReady()){sendExtCommand({action:'open',url:d.open_url});}else if(preTab&&!preTab.closed){try{preTab.location=d.open_url;}catch(e){}}else{try{window.open(d.open_url,'_blank','noopener');}catch(e){}}}
 showBrowser(d.open_url,d.title,t);}else if(preTab&&!preTab.closed){try{preTab.close();}catch(e){}}
 setState(calling&&!muted?'listening':'idle',calling&&!muted?'● Listening':'● Standby');
@@ -1188,7 +1215,7 @@ class Handler(BaseHTTPRequestHandler):
         log_event(f"💬 তুমি বললা: {message[:200]}")
         action = detect_action(message)
         if action:
-            log_event(f"🌐 Action: {action['title']} -> {action['open_url']}")
+            log_event(f"🌐 Action: {action.get('title')} -> {action.get('open_url') or action.get('ext_cmd')}")
             log_event(f"🤖 উত্তর: {action['text']}")
             return self._send(200, json.dumps(action, ensure_ascii=False))
         url_m = re.search(r"https?://\S+|(?:www\.)?[\w-]+\.(?:com|net|org|io|app|bd|ai|co)(?:/\S*)?", message)

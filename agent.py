@@ -5,6 +5,7 @@
 memory, self-check retry. API key কখনো কোডে না - শুধু env.
 """
 import os, time, json, urllib.request, urllib.parse, collections, re, threading
+from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import html as html_lib, ipaddress, socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -55,20 +56,20 @@ def keys_for(provider):
 def api_keys():
     return keys_for("gemini")
 
-def _call(provider, prompt, system="তুমি SHA ALI Agent. বাংলায় ছোট করে উত্তর দাও।"):
+def _call(provider, prompt, system="তুমি SHA ALI Agent. বাংলায় ছোট করে উত্তর দাও।", timeout=12, max_keys=3):
     keys = keys_for(provider)
     if not keys:
         return {"ok": False, "provider": provider, "error": f"{provider} key নাই"}
     cfg = PROVIDERS[provider]; last = None
     log_event(f"🧠 {provider} ({cfg['model']}) কে জিজ্ঞাসা করতেছি...")
-    for idx, key in enumerate(keys):
+    for idx, key in enumerate(keys[:max_keys]):
         try:
             req = urllib.request.Request(cfg["base"].rstrip("/") + "/chat/completions",
                 data=json.dumps({"model": cfg["model"], "messages": [
                     {"role": "system", "content": system},
                     {"role": "user", "content": prompt}]}).encode(),
                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
                 data = json.loads(r.read())
             log_event(f"✅ {provider} উত্তর দিছে")
             return {"ok": True, "provider": provider, "model": cfg["model"],
@@ -97,7 +98,7 @@ def vision_ask(image_data_url, prompt="এই ছবিতে কি আছে �
                     {"type": "text", "text": prompt},
                     {"type": "image_url", "image_url": {"url": image_data_url}}]}]}).encode(),
                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
-            with urllib.request.urlopen(req, timeout=90) as r:
+            with urllib.request.urlopen(req, timeout=30) as r:
                 data = json.loads(r.read())
             text = data["choices"][0]["message"]["content"]
             log_event(f"👁️ দেখলাম: {str(text)[:200]}")
@@ -132,24 +133,52 @@ def memory_context(n=5):
     mem = memory_load()[-n:]
     return "\n".join(f"- {m.get('task','')}: {str(m.get('ans',''))[:200]}" for m in mem)
 
-# --- Ensemble voting: ৩ মস্তিষ্ক, মিলিয়ে সেরা উত্তর ---
-def ensemble(prompt):
-    votes = []
-    for p in ("gemini", "groq", "openrouter"):
-        r = _call(p, prompt)
-        if r["ok"]: votes.append(r)
+# --- Ensemble: সব মস্তিষ্ক একসাথে (parallel), প্রথম ভালো উত্তর জেতে ---
+# আগে একটার পর একটা ডাকায় ৩x60s পর্যন্ত আটকে যেত। এখন: parallel + ছোট timeout,
+# প্রথম উত্তর এলে ছোট grace-এ আরেকটা এলে তবেই judge, না হলে প্রথমটাই ফেরত।
+def ensemble(prompt, total_timeout=18, grace=1.0):
+    providers = [p for p in ("gemini", "groq", "openrouter", "gemini_lite") if keys_for(p)]
+    if not providers:
+        return {"ok": False, "error": "ensemble: কোনো API key নাই"}
+    votes, start = [], time.time()
+    ex = ThreadPoolExecutor(max_workers=len(providers))
+    futs = {ex.submit(_call, p, prompt, timeout=12, max_keys=2) for p in providers}
+    try:
+        pending = set(futs)
+        while pending:
+            remaining = total_timeout - (time.time() - start)
+            if votes:
+                remaining = min(remaining, grace)
+            if remaining <= 0:
+                break
+            done, pending = wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
+            if not done:
+                break
+            for f in done:
+                try:
+                    r = f.result()
+                except Exception:
+                    continue
+                if r.get("ok") and str(r.get("text", "")).strip():
+                    votes.append(r)
+            if votes and len(votes) >= 2:
+                break
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
     if not votes:
-        return {"ok": False, "error": "ensemble: কোনো API উত্তর দেয় নাই"}
+        return {"ok": False, "error": "ensemble: কোনো API সময়মতো উত্তর দেয় নাই, আবার চেষ্টা করো"}
     if len(votes) == 1:
-        return {**votes[0], "votes": 1}
-    # ভোট: সবচেয়ে লম্বা/সম্পূর্ণ উত্তর + অন্যদের মিল দেখে judge
+        log_event(f"🏆 প্রথম উত্তর জিতলো: {votes[0]['provider']} ({time.time()-start:.1f}s)")
+        return {**votes[0], "votes": 1, "voters": [votes[0]["provider"]]}
+    # ২+ উত্তর দ্রুত এসেছে - judge শুধু দ্রুত হলেই, না হলে সেরা ভোটটাই
     listing = "\n\n".join(f"[{i+1} {v['provider']}]\n{v['text']}" for i, v in enumerate(votes))
-    judge = _call("gemini", f"নিচের {len(votes)}টা উত্তরের মধ্যে সবচেয়ে সঠিক ও সম্পূর্ণটা বেছে নাও, দরকার হলে মিলিয়ে সেরা উত্তরটা বাংলায় লিখো:\n\n{listing}",
-                  system="তুমি বিচারক. সেরা উত্তর বেছে দাও।")
-    if judge["ok"]:
+    judge = _call("gemini_lite" if keys_for("gemini_lite") else "gemini",
+                  f"নিচের {len(votes)}টা উত্তরের মধ্যে সবচেয়ে সঠিক ও সম্পূর্ণটা বেছে নাও, দরকার হলে মিলিয়ে সেরা উত্তরটা বাংলায় লিখো:\n\n{listing}",
+                  system="তুমি বিচারক. সেরা উত্তর বেছে দাও।", timeout=6, max_keys=1)
+    if judge.get("ok") and str(judge.get("text", "")).strip():
         return {**judge, "votes": len(votes), "voters": [v["provider"] for v in votes]}
     best = max(votes, key=lambda v: len(v["text"]))
-    return {**best, "votes": len(votes)}
+    return {**best, "votes": len(votes), "voters": [v["provider"] for v in votes]}
 
 # --- Planner + Executor + Checker + self-check retry ---
 def smart_task(task, max_retry=2):

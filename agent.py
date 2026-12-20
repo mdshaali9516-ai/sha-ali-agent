@@ -4,7 +4,7 @@
 + 15-20 backup key rotation, ensemble voting, planner+executor+checker,
 memory, self-check retry. API key কখনো কোডে না - শুধু env.
 """
-import os, time, json, urllib.request, urllib.parse, collections, re, threading
+import os, time, json, urllib.request, urllib.parse, collections, re, threading, base64, io, wave, struct
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import html as html_lib, ipaddress, socket
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -56,7 +56,31 @@ def keys_for(provider):
 def api_keys():
     return keys_for("gemini")
 
-def _call(provider, prompt, system="তুমি SHA ALI Agent. বাংলায় ছোট করে উত্তর দাও।", timeout=12, max_keys=3):
+_MODEL_LEAK = ("gemini_lite","gemini","openrouter","groq","বিচারক","judge")
+def clean_answer(text, allow_sources=False):
+    """User-কে শুধু আসল উত্তর - judge ব্যাখ্যা/model নাম/markdown/ভুয়া সূত্র কখনো না।"""
+    t=str(text or "").strip()
+    # নির্বাচিত/সেরা উত্তর marker থাকলে তার পরেরটাই আসল উত্তর
+    m=re.search(r"(?:নির্বাচিত উত্তর|সেরা উত্তর[^:\n]*)\s*[:：]\s*", t)
+    if m: t=t[m.end():].strip()
+    # judge ব্যাখ্যা শুরু হলে কেটে ফেলো
+    t=re.split(r"\n\s*\*?\*?কারণ\*?\*?\s*[:：]", t)[0].strip()
+    lines=[]
+    for line in t.splitlines():
+        low=line.lower()
+        if any(x in low for x in _MODEL_LEAK): continue
+        if re.match(r"^\s*\[\d+[^\]]*\]\s*$", line): continue
+        if not allow_sources and re.match(r"^\s*সূত্র\s*[:：]", line): break
+        if not allow_sources and re.match(r"^\s*সূত্র\s*[:：]?\s*(\[\d+\][,\s]*)+$", line): continue
+        lines.append(line)
+    t="\n".join(lines).strip()
+    t=re.sub(r"\[\d+\s*(?:gemini_lite|gemini|openrouter|groq)[^\]]*\]","",t,flags=re.I)
+    t=t.replace("**","").replace("__","")
+    t=re.sub(r"^#{1,6}\s*","",t,flags=re.M)
+    t=re.sub(r"\n{3,}","\n\n",t).strip()
+    return t
+
+def _call(provider, prompt, system="তুমি SHA ALI Agent, ভাইয়ের নিজের সহকারী। ভাই যেভাবে কথা বলে ঠিক সেইভাবে উত্তর দাও: সে বাংলা হরফে লিখলে সহজ বাংলায়, Banglish/Roman বাংলায় লিখলে Banglish-এ, English-এ লিখলে English-এ। ছোট, সরাসরি, মুখে বলার মতো ১-৩ বাক্য। formal বইয়ের ভাষা না, বন্ধুর মতো স্বাভাবিক। কোনো ব্যাখ্যা, বিচার, model-এর নাম বা সূত্র লিখবে না।", timeout=12, max_keys=3):
     keys = keys_for(provider)
     if not keys:
         return {"ok": False, "provider": provider, "error": f"{provider} key নাই"}
@@ -78,6 +102,64 @@ def _call(provider, prompt, system="তুমি SHA ALI Agent. বাংলা�
             last = str(e); log_event(f"⚠️ {provider} key {idx+1} কাজ করে নাই, পরেরটা চেষ্টা..."); continue
     log_event(f"❌ {provider} সব key শেষ/ভুল")
     return {"ok": False, "provider": provider, "error": f"সব {provider} API শেষ/ভুল: {last}"}
+
+
+# --- Gemini TTS: সুন্দর professional ছেলে/মেয়ে ভয়েস ---
+TTS_VOICES = {"male": os.getenv("GEMINI_TTS_VOICE_MALE", "Charon"),
+              "female": os.getenv("GEMINI_TTS_VOICE_FEMALE", "Kore")}
+TTS_MODELS = [os.getenv("GEMINI_TTS_MODEL", "gemini-2.5-flash-preview-tts"),
+              "gemini-2.5-pro-preview-tts"]
+
+def _pcm_to_wav(pcm, rate=24000):
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(rate)
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+def tts_gemini(text, gender="male"):
+    """Gemini TTS দিয়ে WAV audio বানায়। key rotation, model fallback।
+    ফেরত: (wav_bytes, None) বা (None, error) - frontend তখন browser voice নেবে।"""
+    clean = re.sub(r"https?://\S+", "", str(text or ""))
+    clean = re.sub(r"সূত্র\s*[:：].*$", "", clean, flags=re.S)
+    clean = clean.replace("**", "").replace("#", "").strip()[:700]
+    if not clean:
+        return None, "খালি লেখা"
+    keys = keys_for("gemini")
+    if not keys:
+        return None, "Gemini key নাই"
+    voice = TTS_VOICES.get(gender, TTS_VOICES["male"])
+    style = ("Warm, professional, natural Bangladeshi Bangla voice. "
+             "Speak smoothly like a helpful friend, not robotic. Say exactly: ")
+    if re.search(r"[A-Za-z]{3,}", clean) and not re.search(r"[\u0980-\u09FF]", clean):
+        style = "Warm, professional, natural voice. Speak smoothly like a helpful friend. Say exactly: "
+    payload = {"contents": [{"parts": [{"text": style + clean}]}],
+               "generationConfig": {"responseModalities": ["AUDIO"],
+                   "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}}}
+    last = None
+    for model in TTS_MODELS:
+        for idx, key in enumerate(keys[:3]):
+            try:
+                req = urllib.request.Request(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                    data=json.dumps(payload).encode(),
+                    headers={"Content-Type": "application/json", "x-goog-api-key": key})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    data = json.loads(r.read())
+                part = data["candidates"][0]["content"]["parts"][0]
+                inline = part.get("inlineData") or part.get("inline_data") or {}
+                pcm = base64.b64decode(inline["data"])
+                mime = inline.get("mimeType") or inline.get("mime_type") or ""
+                m = re.search(r"rate=(\d+)", mime)
+                rate = int(m.group(1)) if m else 24000
+                log_event(f"🔊 Gemini TTS ({gender}/{voice}) তৈরি")
+                return _pcm_to_wav(pcm, rate), None
+            except Exception as e:
+                last = str(e)[:200]
+                log_event(f"⚠️ TTS {model} key {idx+1} হয় নাই, পরেরটা...")
+                continue
+    log_event("❌ Gemini TTS হয় নাই, browser voice চলবে")
+    return None, last or "TTS হয় নাই"
 
 def vision_ask(image_data_url, prompt="এই ছবিতে কি আছে বাংলায় বলো।"):
     """চোখ: ছবি Gemini vision দিয়ে দেখে। image_data_url = data:image/...;base64,..."""
@@ -169,16 +251,18 @@ def ensemble(prompt, total_timeout=18, grace=1.0):
         return {"ok": False, "error": "ensemble: কোনো API সময়মতো উত্তর দেয় নাই, আবার চেষ্টা করো"}
     if len(votes) == 1:
         log_event(f"🏆 প্রথম উত্তর জিতলো: {votes[0]['provider']} ({time.time()-start:.1f}s)")
-        return {**votes[0], "votes": 1, "voters": [votes[0]["provider"]]}
+        return {**votes[0], "text": clean_answer(votes[0]["text"]), "votes": 1, "voters": [votes[0]["provider"]]}
     # ২+ উত্তর দ্রুত এসেছে - judge শুধু দ্রুত হলেই, না হলে সেরা ভোটটাই
-    listing = "\n\n".join(f"[{i+1} {v['provider']}]\n{v['text']}" for i, v in enumerate(votes))
+    listing = "\n\n".join(f"উত্তর {i+1}:\n{clean_answer(v['text'])}" for i, v in enumerate(votes))
     judge = _call("gemini_lite" if keys_for("gemini_lite") else "gemini",
-                  f"নিচের {len(votes)}টা উত্তরের মধ্যে সবচেয়ে সঠিক ও সম্পূর্ণটা বেছে নাও, দরকার হলে মিলিয়ে সেরা উত্তরটা বাংলায় লিখো:\n\n{listing}",
-                  system="তুমি বিচারক. সেরা উত্তর বেছে দাও।", timeout=6, max_keys=1)
-    if judge.get("ok") and str(judge.get("text", "")).strip():
-        return {**judge, "votes": len(votes), "voters": [v["provider"] for v in votes]}
-    best = max(votes, key=lambda v: len(v["text"]))
-    return {**best, "votes": len(votes), "voters": [v["provider"] for v in votes]}
+                  f"নিচের উত্তরগুলো মিলিয়ে শুধু সেরা চূড়ান্ত উত্তরটা বাংলায় লিখো। কোনো ব্যাখ্যা, কারণ, বাছাইয়ের কথা বা নাম লিখবে না। শুধু উত্তরটাই:\n\n{listing}",
+                  system="শুধু চূড়ান্ত উত্তর লিখো। ব্যাখ্যা একদম না।", timeout=6, max_keys=1)
+    jt = clean_answer(judge.get("text","")) if judge.get("ok") else ""
+    # judge ব্যাখ্যা ফাঁস করলে বাতিল - সেরা ভোটটাই দাও
+    if jt and not any(x in jt.lower() for x in ("বিচারক","কারণ:","বেছে নিচ্ছি","নির্বাচিত","সেরা উত্তর")) and len(jt) <= 600:
+        return {**judge, "text": jt, "votes": len(votes), "voters": [v["provider"] for v in votes]}
+    best = max(votes, key=lambda v: len(clean_answer(v["text"])))
+    return {**best, "text": clean_answer(best["text"]), "votes": len(votes), "voters": [v["provider"] for v in votes]}
 
 # --- Planner + Executor + Checker + self-check retry ---
 def smart_task(task, max_retry=2):
@@ -285,15 +369,20 @@ _SEARCH_HINTS = ("খবর", "নিউজ", "news", "আজকের", "আজ
 _QUESTION_HINTS = ("কি ", "কী ", "কে ", "কবে", "কোথায়", "কত", "কেন", "কিভাবে", "কীভাবে",
     "কার", "কোন", "what", "who", "when", "where", "how much", "how many", "why")
 _SELF_HINTS = ("তুমি কে", "তোমার নাম", "তুমি কি পারো", "তুমি কী পারো", "আসসালামু",
-    "হ্যালো", "hello", "hi ", "কেমন আছো", "ধন্যবাদ", "thanks")
+    "হ্যালো", "hello", "hi", "কেমন আছো", "ধন্যবাদ", "thanks", "কি করো", "কী করো",
+    "কি করতেছ", "কী করতেছ", "কথা বুঝি", "বুঝি না", "শোনা যাচ্ছে", "শুনতে পাচ্ছ",
+    "স্মুথলি", "smoothly", "কথা বলো", "তোমার সাথে", "কি বলো", "কী বলো", "আছো",
+    "ব্রাউজার", "browser", "ক্যামেরা", "camera", "কল করো", "ভয়েস")
+_STRONG_SEARCH = ("খবর", "নিউজ", "news", "আবহাওয়া", "weather", "দাম কত", "কত টাকা",
+    "price", "খুঁজে দাও", "খুঁজে বের", "search করো", "সার্চ করো", "স্কোর", "score",
+    "আজকের খবর", "সর্বশেষ", "latest", "ডলারের দাম", "সোনার দাম", "রেজাল্ট", "result")
 
 def needs_search(message):
     m = " " + str(message).lower().strip() + " "
     if any(h in m for h in _SELF_HINTS):
         return False
-    if any(h in m for h in _SEARCH_HINTS):
-        return True
-    return any(h in m for h in _QUESTION_HINTS) and len(m.strip()) >= 12
+    # শুধু স্পষ্ট তথ্য/search চাইলেই search - সাধারণ কথা/প্রশ্নে কখনো না
+    return any(h in m for h in _STRONG_SEARCH)
 
 def web_search(query, max_results=6):
     """DuckDuckGo Lite (free, no key) দিয়ে search করে title/link/snippet আনে।"""
@@ -351,9 +440,10 @@ def search_and_answer(message):
     prompt = (f"প্রশ্ন: {message}\n\nনিচে ওয়েব থেকে নিজে খুঁজে আনা তথ্য:\n\n"
               + "\n\n".join(sources)
               + "\n\nএই তথ্যের ভিত্তিতে বাংলায় সঠিক উত্তর দাও। যা তথ্যে নাই তা বানিয়ে বলো না। "
-                "শেষে 'সূত্র:' লিখে ব্যবহৃত লিঙ্কগুলো দাও।")
+                "ছোট করে ২-৪ বাক্যে উত্তর দাও। শেষে 'সূত্র:' লিখে ব্যবহৃত লিঙ্কগুলো দাও।")
     result = ensemble(prompt)
     if result.get("ok"):
+        result["text"] = clean_answer(result["text"], allow_sources=True)
         if "সূত্র" not in result["text"]:
             result["text"] += "\n\nসূত্র:\n" + "\n".join(
                 f"{i+1}. {r['title']} — {r['url']}" for i, r in enumerate(results[:3]))
@@ -421,6 +511,16 @@ body[data-state="listening"] .orb{animation-duration:1.1s;box-shadow:0 0 70px rg
 body[data-state="thinking"] .ring{animation-duration:5s}
 body[data-state="thinking"] .orb{animation-duration:.8s;filter:saturate(1.5)}
 body[data-state="speaking"] .orb{animation-duration:.55s}
+
+.face{position:absolute;inset:13%;display:none;filter:drop-shadow(0 0 18px rgba(56,189,248,.65));animation:breathe 3.6s ease-in-out infinite}
+body[data-face="male"] .faceMale,body[data-face="female"] .faceFemale{display:block}
+body[data-face="male"] .orb,body[data-face="female"] .orb{opacity:.16}
+.face .lid{transform-origin:center;transform-box:fill-box;animation:blink 4.6s infinite}
+@keyframes blink{0%,92%,100%{transform:scaleY(0)}95%{transform:scaleY(1)}}
+.face .mouth{transform-origin:center;transform-box:fill-box;transition:transform .12s}
+body[data-state="speaking"] .face .mouth{animation:talk .32s ease-in-out infinite alternate}
+@keyframes talk{from{transform:scaleY(.35)}to{transform:scaleY(1.35)}}
+body[data-state="listening"] .face{filter:drop-shadow(0 0 22px rgba(52,211,153,.8))}
 .state{font-size:12px;letter-spacing:.34em;color:var(--cyan2);text-transform:uppercase;margin:8px 0 2px}
 .status{color:var(--mut);font-size:14px;min-height:22px;margin:4px 0 12px}
 .controls{display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin:10px 0 4px}
@@ -451,7 +551,7 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .controls button{flex:1 1 42%;padding:12px 10px;font-size:14px}}
 @media(prefers-reduced-motion:reduce){*{animation-duration:.01ms!important;animation-iteration-count:1!important;transition:none!important;scroll-behavior:auto!important}}
 </style></head>
-<body data-state="idle">
+<body data-state="idle" data-face="orb">
 <header>
  <div class="brand">SHA ALI<small>CONSCIOUSNESS INTERFACE</small></div>
  <div class="clock"><b id="clock">--:--:--</b><span id="dateLine">SHA ALI SYSTEM</span></div>
@@ -477,7 +577,30 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   <button type="button" id="browserBtn">🌐 খোলো</button></form></section>
  </aside>
  <main class="panel center">
-  <div class="orbWrap" aria-hidden="true"><div class="ring"></div><div class="ring ring2"></div><div class="ring ring3"></div><div class="orb"></div></div>
+  <div class="orbWrap" aria-hidden="true"><div class="ring"></div><div class="ring ring2"></div><div class="ring ring3"></div><div class="orb"></div><svg class="face faceMale" viewBox="0 0 200 200" aria-hidden="true">
+<ellipse cx="100" cy="102" rx="58" ry="70" fill="rgba(8,47,73,.55)" stroke="#67e8f9" stroke-width="2"/>
+<path d="M42 88 Q46 28 100 30 Q154 28 158 88 Q140 52 100 52 Q60 52 42 88Z" fill="#0e7490" opacity=".9"/>
+<path d="M58 148 Q100 186 142 148 Q136 178 100 180 Q64 178 58 148Z" fill="#155e75" opacity=".85"/>
+<ellipse cx="76" cy="102" rx="9" ry="6" fill="#ecfeff"/><ellipse cx="124" cy="102" rx="9" ry="6" fill="#ecfeff"/>
+<circle cx="76" cy="102" r="3" fill="#082f49"/><circle cx="124" cy="102" r="3" fill="#082f49"/>
+<rect class="lid" x="65" y="94" width="22" height="15" rx="7" fill="#0c4a6e"/><rect class="lid" x="113" y="94" width="22" height="15" rx="7" fill="#0c4a6e"/>
+<path d="M64 88 Q76 82 88 88M112 88 Q124 82 136 88" stroke="#a5f3fc" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M100 108 Q95 124 102 128" stroke="#7dd3fc" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+<ellipse class="mouth" cx="100" cy="146" rx="15" ry="7" fill="#fda4af" stroke="#fecdd3" stroke-width="1.5"/>
+</svg><svg class="face faceFemale" viewBox="0 0 200 200" aria-hidden="true">
+<path d="M38 190 Q26 70 58 38 Q100 8 142 38 Q174 70 162 190 Q146 150 148 96 L52 96 Q54 150 38 190Z" fill="#155e75" opacity=".95"/>
+<ellipse cx="100" cy="104" rx="52" ry="66" fill="rgba(8,47,73,.5)" stroke="#f0abfc" stroke-width="2"/>
+<path d="M48 92 Q54 34 100 34 Q146 34 152 92 Q128 56 100 58 Q72 56 48 92Z" fill="#0e7490"/>
+<ellipse cx="78" cy="104" rx="9" ry="7" fill="#fdf4ff"/><ellipse cx="122" cy="104" rx="9" ry="7" fill="#fdf4ff"/>
+<circle cx="78" cy="104" r="3.2" fill="#3b0764"/><circle cx="122" cy="104" r="3.2" fill="#3b0764"/>
+<rect class="lid" x="67" y="95" width="22" height="16" rx="8" fill="#701a75"/><rect class="lid" x="111" y="95" width="22" height="16" rx="8" fill="#701a75"/>
+<path d="M66 90 Q78 84 90 90M110 90 Q122 84 134 90" stroke="#f5d0fe" stroke-width="3" fill="none" stroke-linecap="round"/>
+<path d="M64 98 l-6-4M136 98 l6-4" stroke="#f5d0fe" stroke-width="2.5" stroke-linecap="round"/>
+<circle cx="66" cy="128" r="9" fill="#f472b6" opacity=".35"/><circle cx="134" cy="128" r="9" fill="#f472b6" opacity=".35"/>
+<path d="M100 110 Q95 126 102 130" stroke="#f0abfc" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+<ellipse class="mouth" cx="100" cy="148" rx="14" ry="7.5" fill="#fb7185" stroke="#fecdd3" stroke-width="1.5"/>
+<circle cx="100" cy="66" r="4" fill="#fde68a"/>
+</svg></div>
   <div class="state" id="stateLabel">● Standby</div>
   <p class="status" id="callStatus">Start চাপ দিলে মাইকে কথা বলবা, আমি শুনে মুখে উত্তর দেবো।</p>
   <div class="controls">
@@ -489,6 +612,11 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   <div class="controls" aria-label="ভয়েস বাছাই">
    <button type="button" id="voiceMale">🧔 ছেলে ভয়েস</button>
    <button type="button" id="voiceFemale">👩 মেয়ে ভয়েস</button>
+  </div>
+  <div class="controls" aria-label="মুখ বাছাই">
+   <button type="button" id="faceOrb">🔵 Orb</button>
+   <button type="button" id="faceMale">🧔 ছেলে মুখ</button>
+   <button type="button" id="faceFemale">👩 মেয়ে মুখ</button>
   </div>
   <h2 style="text-align:left;margin-top:18px">◈ Live Transcript</h2>
   <div id="log"><div class="msg bot">আসসালামু আলাইকুম ভাই! আমি SHA ALI. কি কাজ করতে হবে বলো। লিঙ্ক দিলে খুলে দেখবো।</div></div>
@@ -527,13 +655,40 @@ const pool=bn.length?bn:voices;const hints=voiceGender==='female'?FEMALE_HINTS:M
 return pool.find(v=>hints.some(h=>v.name.toLowerCase().includes(h)))||bn[0]||pool[0]||null;}
 function markVoice(){$('voiceMale').classList.toggle('primary',voiceGender==='male');
 $('voiceFemale').classList.toggle('primary',voiceGender==='female');}
-function setVoiceGender(g){voiceGender=g;localStorage.setItem('shaali_voice_gender',g);markVoice();
+function setVoiceGender(g){voiceGender=g;localStorage.setItem('shaali_voice_gender',g);markVoice();if(faceMode!=='orb'){faceMode=g;localStorage.setItem('shaali_face_mode',g);markFace();}
 speak(g==='female'?'আসসালামু আলাইকুম ভাই, আমি SHA ALI, মেয়ে ভয়েস চালু হইলো।':'আসসালামু আলাইকুম ভাই, আমি SHA ALI, ছেলে ভয়েস চালু হইলো।');}
-function speak(text){if(muted)return;try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(text);u.lang='bn-BD';u.rate=1.1;
-const v=pickVoice();if(v)u.voice=v;
-u.pitch=voiceGender==='female'?1.25:0.85;
-u.onstart=()=>setState('speaking','● Speaking');u.onend=()=>setState(calling?'listening':'idle',calling?'● Listening':'● Standby');
-speechSynthesis.speak(u);}catch(e){}}
+let ttsAudio=null,ttsSpeaking=false,speakSeq=0;
+function speakDone(){ttsSpeaking=false;setState(calling&&!muted?'listening':'idle',calling&&!muted?'● Listening':'● Standby');}
+function browserSpeak(text){try{const u=new SpeechSynthesisUtterance(text);u.lang='bn-BD';u.rate=1.05;
+const v=pickVoice();if(v)u.voice=v;u.pitch=voiceGender==='female'?1.15:0.92;
+u.onstart=()=>{ttsSpeaking=true;setState('speaking','● Speaking');};u.onend=speakDone;u.onerror=speakDone;
+speechSynthesis.speak(u);}catch(e){speakDone();}}
+async function speak(text){if(muted||!text)return;const seq=++speakSeq;
+try{speechSynthesis.cancel();}catch(e){}
+if(ttsAudio){try{ttsAudio.pause();}catch(e){}ttsAudio=null;}
+const clean=String(text).replace(/https?:\/\/\S+/g,'').replace(/সূত্র\s*[:：][\s\S]*$/,'').replace(/\*\*/g,'').trim();
+if(!clean)return;ttsSpeaking=true;setState('speaking','● Speaking');
+try{const r=await fetch('/tts',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({text:clean,gender:voiceGender})});
+const ct=r.headers.get('content-type')||'';
+if(!r.ok||!ct.includes('audio'))throw new Error('tts fallback');
+const blob=await r.blob();if(seq!==speakSeq||muted)return;
+ttsAudio=new Audio(URL.createObjectURL(blob));
+ttsAudio.onended=speakDone;ttsAudio.onerror=()=>browserSpeak(clean);
+await ttsAudio.play();}
+catch(e){if(seq===speakSeq&&!muted)browserSpeak(clean);}}
+let faceMode=localStorage.getItem('shaali_face_mode')||'orb';
+function markFace(){document.body.dataset.face=faceMode;
+$('faceOrb').classList.toggle('primary',faceMode==='orb');
+$('faceMale').classList.toggle('primary',faceMode==='male');
+$('faceFemale').classList.toggle('primary',faceMode==='female');}
+function setFace(m){faceMode=m;localStorage.setItem('shaali_face_mode',m);markFace();
+if(m==='male'||m==='female'){voiceGender=m;localStorage.setItem('shaali_voice_gender',m);markVoice();
+speak(m==='female'?'আসসালামু আলাইকুম ভাই, আমি SHA ALI।':'আসসালামু আলাইকুম ভাই, আমি SHA ALI।');}}
+markFace();
+$('faceOrb').onclick=()=>setFace('orb');
+$('faceMale').onclick=()=>setFace('male');
+$('faceFemale').onclick=()=>setFace('female');
 markVoice();if(speechSynthesis.onvoiceschanged!==undefined)speechSynthesis.onvoiceschanged=()=>{};
 $('voiceMale').onclick=()=>setVoiceGender('male');
 $('voiceFemale').onclick=()=>setVoiceGender('female');
@@ -548,24 +703,24 @@ let rec=null;const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 function listen(){if(!calling||muted)return;rec=new SR();rec.lang='bn-BD';rec.interimResults=false;
 rec.onresult=async e=>{const t=e.results[0][0].transcript;$('callStatus').textContent='শুনলাম: '+t;
 await ask(t,true);$('callStatus').textContent='উত্তর দিলাম, আবার বলো...';
-const wait=setInterval(()=>{if(!speechSynthesis.speaking){clearInterval(wait);listen();}},400);};
-rec.onerror=e=>{$('callStatus').textContent='মাইক ভুল: '+e.error+' (https + মাইক অনুমতি লাগবে)';if(calling&&!muted)setTimeout(listen,1200);};
+const wait=setInterval(()=>{if(!ttsSpeaking&&!speechSynthesis.speaking){clearInterval(wait);listen();}},400);};
+rec.onerror=e=>{$('callStatus').textContent='মাইক চালু হলো না ভাই, অনুমতি দিয়ে আবার বলো।';if(calling&&!muted)setTimeout(listen,1200);};
 try{rec.start();setState('listening','● Listening');$('callStatus').textContent='👂 শুনতেছি... বলো';}catch(e){}}
 $('callBtn').onclick=()=>{if(!SR){$('callStatus').textContent='এই ব্রাউজারে মাইক শোনা চলে না — Chrome ব্যবহার করো।';return;}
 calling=true;muted=false;$('muteBtn').textContent='🔇 Mute';
 $('callBtn').disabled=true;$('stopBtn').disabled=false;$('muteBtn').disabled=false;
 speak('বলো ভাই, শুনতেছি');setTimeout(listen,900);};
 $('muteBtn').onclick=()=>{muted=!muted;$('muteBtn').textContent=muted?'🔊 Unmute':'🔇 Mute';
-if(muted){try{rec&&rec.stop()}catch(e){}try{speechSynthesis.cancel()}catch(e){}
+if(muted){speakSeq++;ttsSpeaking=false;try{rec&&rec.stop()}catch(e){}try{speechSynthesis.cancel()}catch(e){}if(ttsAudio){try{ttsAudio.pause()}catch(e){}}
 setState('idle','● Muted');$('callStatus').textContent='Mute করা আছে।';}
 else{$('callStatus').textContent='Mute খুললাম, আবার বলো...';listen();}};
-$('stopBtn').onclick=()=>{calling=false;muted=false;try{rec&&rec.stop()}catch(e){}speechSynthesis.cancel();
+$('stopBtn').onclick=()=>{calling=false;muted=false;speakSeq++;ttsSpeaking=false;try{rec&&rec.stop()}catch(e){}speechSynthesis.cancel();if(ttsAudio){try{ttsAudio.pause()}catch(e){}}
 $('callBtn').disabled=false;$('stopBtn').disabled=true;$('muteBtn').disabled=true;$('muteBtn').textContent='🔇 Mute';
 setState('idle','● Standby');$('callStatus').textContent='কল শেষ।';};
 let imageData='';
 $('camBtn').onclick=async()=>{try{const s=await navigator.mediaDevices.getUserMedia({video:true,audio:false});
 $('cam').srcObject=s;$('shotBtn').disabled=false;$('camBtn').textContent='📷 ক্যামেরা চালু আছে';}
-catch(e){add('ক্যামেরা চালু হয় নাই: '+e.message+' (https + অনুমতি লাগবে)','bot');}};
+catch(e){add('ভাই, ক্যামেরা চালু হলো না। ব্রাউজারে ক্যামেরার অনুমতি দিয়ে আবার চেষ্টা করো, না হলে ছবি আপলোড করো।','bot');}};
 $('shotBtn').onclick=()=>{const v=$('cam'),c=document.createElement('canvas');
 c.width=v.videoWidth||640;c.height=v.videoHeight||480;c.getContext('2d').drawImage(v,0,0,c.width,c.height);
 imageData=c.toDataURL('image/jpeg',0.85);$('preview').src=imageData;$('preview').style.display='block';
@@ -619,7 +774,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, HOME_HTML, "text/html; charset=utf-8")
         elif path == "/health":
             self._send(200, json.dumps({"ok": True, "agent": "SHA ALI Agent",
-                "features": ["call-voice-in-out", "camera", "vision", "browser", "web-search", "live-activity", "tools"],
+                "features": ["call-voice-in-out", "gemini-tts", "face-modes", "camera", "vision", "browser", "web-search", "live-activity", "tools"],
                 "keys": {p: len(keys_for(p)) for p in ("gemini", "groq", "openrouter")}}))
         elif path == "/activity":
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -630,7 +785,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, json.dumps({"ok": False, "error": "not found"}))
 
     def do_POST(self):
-        if self.path not in ("/chat", "/browser", "/vision", "/search"):
+        if self.path not in ("/chat", "/browser", "/vision", "/search", "/tts"):
             return self._send(404, json.dumps({"ok": False, "error": "not found"}))
         limit = 7_000_000 if self.path == "/vision" else 20000
         try:
@@ -638,6 +793,11 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length) or b"{}")
         except Exception:
             return self._send(400, json.dumps({"ok": False, "error": "ভুল request"}))
+        if self.path == "/tts":
+            wav, err = tts_gemini(payload.get("text", ""), str(payload.get("gender", "male")))
+            if wav:
+                return self._send(200, wav, "audio/wav")
+            return self._send(200, json.dumps({"ok": False, "error": err}, ensure_ascii=False))
         if self.path == "/search":
             q = str(payload.get("query", "")).strip()
             if not q:
@@ -655,6 +815,11 @@ class Handler(BaseHTTPRequestHandler):
         if not message:
             return self._send(400, json.dumps({"ok": False, "error": "message খালি"}))
         log_event(f"💬 তুমি বললা: {message[:200]}")
+        low = message.lower()
+        if any(w in low for w in ("ব্রাউজার", "browser")) and any(w in low for w in ("খোল", "ওপেন", "open", "চালু")) and not re.search(r"https?://|\.[a-z]{2,}", low):
+            result = {"ok": True, "text": "ব্রাউজার খুলতে লিঙ্কটা দাও ভাই। যেমন: example.com — লিঙ্ক দিলেই আমি খুলে দেখবো।"}
+            log_event(f"🤖 উত্তর: {result['text']}")
+            return self._send(200, json.dumps(result, ensure_ascii=False))
         url_m = re.search(r"https?://\S+|(?:www\.)?[\w-]+\.(?:com|net|org|io|app|bd|ai|co)(?:/\S*)?", message)
         if url_m and (len(message) < 300):
             page = browser_open(url_m.group(0))

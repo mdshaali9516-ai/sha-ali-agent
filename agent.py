@@ -287,7 +287,7 @@ def transcribe_groq(audio_data_url):
         audio = base64.b64decode(b64)
     except Exception:
         return {"ok": False, "error": "audio decode হয় নাই"}
-    if len(audio) < 2000:
+    if len(audio) < 1200:
         return {"ok": False, "error": "audio খুব ছোট/চুপ"}
     keys = keys_for("groq")
     if not keys:
@@ -313,9 +313,11 @@ def transcribe_groq(audio_data_url):
                 "https://api.groq.com/openai/v1/audio/transcriptions", data=body,
                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}",
                          "Authorization": f"Bearer {key}"})
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with urllib.request.urlopen(req, timeout=10) as r:
                 data = json.loads(r.read())
             text = str(data.get("text", "")).strip()
+            if text.lower() in ("thanks for watching", "thank you for watching", "সাবটাইটেল", "subtitle"):
+                return {"ok": False, "error": "চুপ ছিল"}
             if text:
                 log_event(f"👂 Whisper শুনলাম: {text[:200]}")
                 return {"ok": True, "text": text, "provider": "groq-whisper", "model": model}
@@ -737,6 +739,15 @@ form,.row{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;align-items:center
 input[type=text]{flex:1;min-width:150px;padding:13px 16px;border-radius:999px;border:1px solid var(--line);background:rgba(5,10,36,.8);color:var(--ink);font-size:16px;outline:none}
 input[type=text]::placeholder{color:#7d93bd}
 input[type=text]:focus{border-color:var(--violet);box-shadow:0 0 0 3px rgba(124,58,237,.18)}
+#browserStage{position:relative;margin-top:10px}
+#agentCursor{position:absolute;left:12%;top:16%;width:26px;height:26px;z-index:5;pointer-events:none;transition:left .75s ease,top .75s ease;filter:drop-shadow(0 0 8px rgba(34,211,238,.95))}
+#agentCursor::before{content:"";position:absolute;inset:0;background:#67e8f9;clip-path:polygon(0 0,100% 55%,55% 62%,72% 100%,52% 100%,36% 66%,0 92%)}
+#agentCursor.clicking::after{content:"";position:absolute;left:-14px;top:-14px;width:52px;height:52px;border:3px solid #f0abfc;border-radius:50%;animation:cursorPulse .6s ease-out}
+@keyframes cursorPulse{from{transform:scale(.3);opacity:1}to{transform:scale(1.2);opacity:0}}
+#browserSteps{margin:10px 0 0;padding-left:22px;color:#c7d8f5;font-size:13px;line-height:1.8;max-height:150px;overflow:auto}
+#addrBar{display:flex;gap:8px;align-items:center;background:rgba(5,10,36,.85);border:1px solid var(--line);border-radius:999px;padding:9px 14px;font-size:13px;color:#a5c8f0;word-break:break-all}
+#controlBtn{margin-top:16px;padding:12px 22px;border-radius:999px;font-size:15px;font-weight:800;color:#fff;background:linear-gradient(135deg,#059669,#0891b2);border:1px solid rgba(255,255,255,.45);box-shadow:0 0 22px rgba(45,212,191,.55)}
+#controlBtn.off{background:linear-gradient(135deg,#475569,#1e293b);box-shadow:none}
 #activity{background:rgba(5,10,36,.85);border:1px solid var(--line);border-radius:14px;padding:10px;height:180px;overflow:auto;font-size:13px;line-height:1.7;color:#a5c8f0;scroll-behavior:smooth}
 video{width:100%;max-height:240px;background:#0f172a;border-radius:14px}
 #preview{max-width:100%;max-height:220px;border-radius:14px;display:none;margin-top:10px}
@@ -775,8 +786,19 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
    <div class="ctl"><button type="button" id="muteBtn" disabled aria-label="ভয়েস বন্ধ">🔇</button><span>ভয়েস বন্ধ</span></div>
    <div class="ctl"><button type="button" id="stopBtn" disabled aria-label="কল কাটা">📵</button><span>কল কাটা</span></div>
   </div>
+  <button type="button" id="controlBtn" aria-pressed="true">🤖 Agent Control: ON — agent নিজে কাজ করবে</button>
+  <p class="note" id="controlNote">OFF করলে আপনি control নেবেন, agent থেমে যাবে।</p>
  </div>
 </main>
+<section class="panel" id="browserPanel" style="display:none;max-width:680px;margin:16px auto 0"><h2>🌐 Agent-এর নিজের Browser</h2>
+  <div id="addrBar">🔒 <span id="addrText">about:blank</span></div>
+  <div class="note" id="browserTitle" style="margin-top:8px"></div>
+  <div id="browserStage"><div id="agentCursor" aria-hidden="true"></div>
+  <iframe id="browserFrame" title="Agent browser" style="width:100%;height:360px;border:1px solid rgba(124,58,237,.25);border-radius:14px;background:#fff" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe></div>
+  <ol id="browserSteps"></ol>
+  <div class="row"><a id="browserLink" href="#" target="_blank" rel="noopener" style="color:#67e8f9;font-weight:700;text-shadow:0 0 10px rgba(34,211,238,.8)">নতুন ট্যাবে খুলুন ↗</a></div>
+  <div class="note" id="browserNote"></div>
+  <div class="note" style="margin-top:8px">সত্যি কথা: এই পেজ থেকে আপনার নিজের logged-in Facebook/browser control করা যায় না। এটা agent-এর নিজের browser panel। আপনার browser-এ ঢুকে কাজ করতে পরে extension লাগবে।</div></section>
 <details class="more">
  <summary>আরো অপশন ▾</summary>
  <section class="panel"><h2>কথা লিখে পাঠান</h2>
@@ -805,11 +827,6 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   <form id="visionForm" onsubmit="return false"><input type="text" id="visionQ" placeholder="ছবি নিয়ে কি জানতে চান?">
   <button type="button" id="visionBtn" class="smallbtn primary">👁️ দেখো</button></form>
  </section>
- <section class="panel" id="browserPanel" style="display:none"><h2>🌐 Browser Preview</h2>
-  <div class="note" id="browserTitle"></div>
-  <iframe id="browserFrame" title="Browser preview" style="width:100%;height:320px;border:1px solid rgba(124,58,237,.25);border-radius:14px;background:#fff;margin-top:8px" sandbox="allow-scripts allow-same-origin allow-forms allow-popups"></iframe>
-  <div class="row"><a id="browserLink" href="#" target="_blank" rel="noopener" style="color:#67e8f9;font-weight:700;text-shadow:0 0 10px rgba(34,211,238,.8)">নতুন ট্যাবে খুলুন ↗</a></div>
-  <div class="note" id="browserNote"></div></section>
  <section class="panel"><h2>Live Activity</h2><div id="activity">লোড হচ্ছে...</div></section>
 </details>
 <script>
@@ -867,13 +884,43 @@ function markFace(){document.body.dataset.face='female';}
 markFace();
 markVoice();if(speechSynthesis.onvoiceschanged!==undefined)speechSynthesis.onvoiceschanged=()=>{};
 $('voiceFemale').onclick=()=>setVoiceGender('female');
+$('controlBtn').onclick=()=>setAgentControl(!agentControl);
 $('speakTest').onclick=()=>speak('আসসালামু আলাইকুম ভাই, আমি SHA ALI, শুনতে পাচ্ছো?');
 let history=[];
+let agentControl=true,stepSeq=0,browserSeq=0;
+function browserStep(t){const li=document.createElement('li');li.textContent=t;
+const ol=$('browserSteps');ol.appendChild(li);while(ol.children.length>30)ol.removeChild(ol.firstChild);
+ol.scrollTop=ol.scrollHeight;}
+function moveCursor(x,y,click){const c=$('agentCursor');if(!agentControl){c.style.display='none';return;}
+c.style.display='block';c.style.left=x+'%';c.style.top=y+'%';
+if(click){c.classList.remove('clicking');void c.offsetWidth;
+setTimeout(()=>c.classList.add('clicking'),720);}}
 function showBrowser(url,title,text){const panel=$('browserPanel');panel.style.display='block';
-$('browserTitle').textContent=title||url;$('browserFrame').src=url;
+const seq=++browserSeq;$('browserTitle').textContent=title||url;
+$('addrText').textContent=url;
 const a=$('browserLink');a.href=url;a.textContent='নতুন ট্যাবে খুলুন: '+url;
-$('browserNote').textContent='কোনো সাইট preview-তে না খুললে উপরের লিঙ্কে চাপ দিন। '+(text?String(text).slice(0,300):'');
+$('browserNote').textContent='কোনো সাইট panel-এ না খুললে (Facebook/YouTube আটকায়) উপরের লিঙ্কে চাপ দিন — নতুন ট্যাবে খুলবে। '+(text?String(text).slice(0,200):'');
+browserStep('নির্দেশ পেলাম: '+(title||url)+' খুলতে হবে');
+moveCursor(18,4,false);
+setTimeout(()=>{if(seq!==browserSeq||!agentControl)return;
+browserStep('Address bar-এ লিঙ্ক বসালাম: '+url);moveCursor(46,4,true);},800);
+setTimeout(()=>{if(seq!==browserSeq||!agentControl)return;
+browserStep('Page load হচ্ছে...');$('browserFrame').src=url;moveCursor(50,46,false);},1700);
+setTimeout(()=>{if(seq!==browserSeq||!agentControl)return;
+browserStep('খোলা শেষ। পরের নির্দেশ বলুন, serial অনুযায়ী কাজ করবো।');moveCursor(68,62,true);},2700);
 panel.scrollIntoView({behavior:'smooth',block:'nearest'});}
+function setAgentControl(on){agentControl=on;const b=$('controlBtn');
+b.classList.toggle('off',!on);b.setAttribute('aria-pressed',String(on));
+b.textContent=on?'🤖 Agent Control: ON — agent নিজে কাজ করবে':'✋ Agent Control: OFF — আপনি control-এ আছেন';
+$('controlNote').textContent=on?'OFF করলে আপনি control নেবেন, agent থেমে যাবে।':'Agent থেমে আছে। ON করলেই আবার নিজে কাজ শুরু করবে।';
+$('agentCursor').style.display=on?'block':'none';
+if(!on){browserSeq++;speakSeq++;ttsSpeaking=false;
+try{stopSegment();}catch(e){}try{speechSynthesis.cancel();}catch(e){}
+if(ttsAudio){try{ttsAudio.pause();}catch(e){}}
+browserStep('আপনি control নিলেন — agent থামলো।');
+$('callStatus').textContent='✋ আপনি control-এ আছেন, agent থেমে আছে।';}
+else{browserStep('Agent control ON — আবার নিজে কাজ করবো।');
+if(calling&&!muted){$('callStatus').textContent='👂 শুনতেছি... বলুন';scheduleRestart(200);}}}
 function openBrowserTab(url,title,text){let win=null;try{win=window.open(url,'_blank','noopener');}catch(e){}
 showBrowser(url,title,text);return win;}
 function detectActionJS(m){const low=String(m).toLowerCase();
@@ -889,12 +936,13 @@ if((low.includes('ব্রাউজার')||low.includes('browser'))&&openW.so
 return null;}
 async function ask(m,say){add(m,'me');const wait=add('ভাবতেছি...','bot');setState('thinking','● Thinking');
 const urlM=String(m).match(/https?:\/\/\S+|(?:www\.)?[\w-]+\.(?:com|net|org|io|app|bd|ai|co)(?:\/\S*)?/i);
-let preTab=null,openedUrl=null;const act=detectActionJS(m);
+let preTab=null,openedUrl=null;const act=agentControl?detectActionJS(m):null;
+if(!agentControl&&(detectActionJS(m)||urlM)){wait.textContent='✋ Agent Control OFF আছে — আপনি control-এ আছেন। কাজ করাতে উপরের বাটনে ON করুন।';setState('idle','● Standby');return wait.textContent;}
 if(act){try{const w=window.open(act.url,'_blank','noopener');if(w)openedUrl=act.url;}catch(e){}}
 else if(urlM){try{preTab=window.open('about:blank','_blank');}catch(e){}}
 try{const d=await post('/chat',{message:m,history:history});const t=d.ok?d.text:('ভুল: '+(d.error||'উত্তর আসে নাই'));wait.textContent=t;
 if(d.ok){history.push({role:'user',content:m},{role:'assistant',content:t});history=history.slice(-20);}
-if(d.open_url){if(d.open_url!==openedUrl){if(preTab&&!preTab.closed){try{preTab.location=d.open_url;}catch(e){}}else{try{window.open(d.open_url,'_blank','noopener');}catch(e){}}}
+if(d.open_url&&agentControl){if(d.open_url!==openedUrl){if(preTab&&!preTab.closed){try{preTab.location=d.open_url;}catch(e){}}else{try{window.open(d.open_url,'_blank','noopener');}catch(e){}}}
 showBrowser(d.open_url,d.title,t);}else if(preTab&&!preTab.closed){try{preTab.close();}catch(e){}}
 setState(calling&&!muted?'listening':'idle',calling&&!muted?'● Listening':'● Standby');
 if(say&&d.ok)speak(t);return t;}
@@ -907,8 +955,11 @@ const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 // দূর/আস্তে কথা: autoGainControl বাড়িয়ে দেয়, noiseSuppression বন্ধ (আস্তে কথা কেটে ফেলে না),
 // echoCancellation চালু (নিজের voice নিজে শোনে না)। SR বুঝতে না পারলে segment Whisper-এ যায়।
 let micStream=null,micCtx=null,analyser=null,levelTimer=null,curLevel=0;
-let recorder=null,recChunks=[],recSegments=[],segmentTimer=null,segmentLevel=0;
-let transcribing=false,lastSrAt=0,lastFallbackAt=0,lastHandledText='',lastHandledAt=0,watchdog=null;
+let recorder=null,recChunks=[],segmentTimer=null,segmentLevel=0,segmentSpeechFrames=0,segmentStartAt=0;
+let noiseFloor=0.002,lastSpeechAt=0,utteranceSpeech=false,endpointPending=false;
+let pendingParts=[],transcribeChain=Promise.resolve(),queuedSegs=0,srFinalText='';
+let transcribing=false,lastSrAt=0,lastHandledText='',lastHandledAt=0,watchdog=null;
+function speechThresh(){return Math.max(0.0045,noiseFloor*3);}
 async function ensureMic(){
 if(micStream&&micStream.getAudioTracks().some(t=>t.readyState==='live'))return true;
 try{micStream=await navigator.mediaDevices.getUserMedia({audio:{autoGainControl:true,noiseSuppression:false,echoCancellation:true,channelCount:1,sampleRate:48000},video:false});}
@@ -918,79 +969,82 @@ const src=micCtx.createMediaStreamSource(micStream);analyser=micCtx.createAnalys
 const buf=new Float32Array(analyser.fftSize);clearInterval(levelTimer);
 levelTimer=setInterval(()=>{if(!analyser)return;analyser.getFloatTimeDomainData(buf);
 let sum=0;for(let i=0;i<buf.length;i++)sum+=buf[i]*buf[i];
-curLevel=Math.sqrt(sum/buf.length);if(curLevel>segmentLevel)segmentLevel=curLevel;},100);}catch(e){}
+curLevel=Math.sqrt(sum/buf.length);
+if(curLevel<noiseFloor*1.5)noiseFloor=noiseFloor*0.95+curLevel*0.05;
+if(recorder&&recorder.state==='recording'&&curLevel>segmentLevel)segmentLevel=curLevel;
+if(curLevel>speechThresh()){lastSpeechAt=Date.now();utteranceSpeech=true;
+if(recorder&&recorder.state==='recording')segmentSpeechFrames++;}
+// VAD endpoint: কথা থামলেই segment কেটে Whisper-এ পাঠাও (late কম)
+if(utteranceSpeech&&recordingWanted()&&recorder&&recorder.state==='recording'
+&&Date.now()-lastSpeechAt>850&&Date.now()-segmentStartAt>500){
+endpointPending=true;utteranceSpeech=false;stopSegment();}
+},50);}catch(e){}
 return true;}
-function recordingWanted(){return calling&&!muted&&!processing&&!ttsSpeaking&&micStream&&window.MediaRecorder;}
+function recordingWanted(){return calling&&!muted&&!processing&&!ttsSpeaking&&agentControl&&micStream&&window.MediaRecorder;}
 function startSegment(){if(!recordingWanted()||(recorder&&recorder.state==='recording'))return;
 try{const mime=['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg;codecs=opus'].find(m=>MediaRecorder.isTypeSupported(m));
-recorder=new MediaRecorder(micStream,mime?{mimeType:mime,audioBitsPerSecond:32000}:{audioBitsPerSecond:32000});
-recChunks=[];segmentLevel=0;
+recorder=new MediaRecorder(micStream,mime?{mimeType:mime,audioBitsPerSecond:24000}:{audioBitsPerSecond:24000});
+recChunks=[];segmentLevel=0;segmentSpeechFrames=0;segmentStartAt=Date.now();
+const myRec=recorder,myLevel=()=>segmentLevel,myFrames=()=>segmentSpeechFrames;
 recorder.ondataavailable=e=>{if(e.data&&e.data.size)recChunks.push(e.data);};
-recorder.onstop=()=>{const blob=new Blob(recChunks,{type:(recorder&&recorder.mimeType)||'audio/webm'});
-if(blob.size>2000){recSegments.push({blob:blob,level:segmentLevel,at:Date.now(),used:false});recSegments=recSegments.slice(-3);}
-recorder=null;if(recordingWanted())startSegment();};
+recorder.onstop=()=>{const blob=new Blob(recChunks,{type:myRec.mimeType||'audio/webm'});
+const hadSpeech=myFrames()>=2||myLevel()>speechThresh();
+if(recorder===myRec)recorder=null;
+if(blob.size>1200&&hadSpeech&&agentControl)queueTranscribe(blob);
+else maybeFlush();
+if(recordingWanted())startSegment();};
 recorder.start();clearTimeout(segmentTimer);
-segmentTimer=setTimeout(()=>stopSegment(),6000);}catch(e){recorder=null;}}
+segmentTimer=setTimeout(()=>stopSegment(),3000);}catch(e){recorder=null;}}
 function stopSegment(){clearTimeout(segmentTimer);
 try{if(recorder&&recorder.state==='recording')recorder.stop();}catch(e){}}
 function blobDataUrl(blob){return new Promise(res=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=()=>res('');r.readAsDataURL(blob);});}
-async function whisperFallback(force){
-if(!calling||muted||processing||ttsSpeaking||transcribing)return false;
-const now=Date.now();
-if(!force&&now-lastSrAt<5000)return false;          // SR নিজেই শুনতেছে, দরকার নাই
-if(now-lastFallbackAt<8000)return false;            // ঘন ঘন Whisper ডাকবে না
-stopSegment();await new Promise(r=>setTimeout(r,450));
-const cand=recSegments.filter(s=>!s.used&&now-s.at<20000&&s.level>0.006)
-.sort((a,b)=>b.level-a.level)[0];
-if(!cand)return false;                              // আসলে চুপ ছিল, পাঠানোর দরকার নাই
-cand.used=true;lastFallbackAt=Date.now();transcribing=true;
-$('callStatus').textContent='👂 আস্তে কথা বুঝতেছি...';
-try{const dataUrl=await blobDataUrl(cand.blob);if(!dataUrl)return false;
+function queueTranscribe(blob){queuedSegs++;transcribing=true;
+transcribeChain=transcribeChain.then(async()=>{
+try{const dataUrl=await blobDataUrl(blob);if(!dataUrl)return;
 const d=await post('/transcribe',{audio:dataUrl});
 const t=d&&d.ok?String(d.text||'').trim():'';
-if(t&&!(t===lastHandledText&&Date.now()-lastHandledAt<15000)){handleFinal(t);return true;}
-return false;}catch(e){return false;}finally{transcribing=false;}}
+if(t&&!pendingParts.join(' ').endsWith(t)){pendingParts.push(t);
+$('callStatus').textContent='👂 '+pendingParts.join(' ');}}
+catch(e){}finally{queuedSegs--;transcribing=queuedSegs>0;maybeFlush();}});}
+function maybeFlush(){if(!endpointPending||queuedSegs>0||processing)return;
+endpointPending=false;const t=(pendingParts.join(' ').trim()||srFinalText.trim());
+pendingParts=[];srFinalText='';
+if(t&&agentControl&&!(t===lastHandledText&&Date.now()-lastHandledAt<8000))handleFinal(t);
+else if(calling&&!muted&&agentControl)$('callStatus').textContent='👂 শুনতেছি... বলুন';}
 function scheduleRestart(delay){clearTimeout(restartTimer);
-restartTimer=setTimeout(()=>{if(calling&&!muted&&!processing&&!ttsSpeaking)listen();},delay||300);}
-async function handleFinal(t){if(!t||processing)return;processing=true;finalText='';
+restartTimer=setTimeout(()=>{if(calling&&!muted&&!processing&&!ttsSpeaking&&agentControl)listen();},delay||200);}
+async function handleFinal(t){if(!t||processing||!agentControl)return;processing=true;finalText='';
 lastHandledText=t;lastHandledAt=Date.now();clearTimeout(watchdog);stopSegment();
 try{rec&&rec.stop();}catch(e){}
 $('callStatus').textContent='শুনলাম: '+t;
 try{await ask(t,true);}finally{processing=false;
 const wait=setInterval(()=>{if(!ttsSpeaking&&!speechSynthesis.speaking){clearInterval(wait);
-if(calling&&!muted){$('callStatus').textContent='👂 শুনতেছি... বলুন';scheduleRestart(150);}}},250);}}
+if(calling&&!muted&&agentControl){$('callStatus').textContent='👂 শুনতেছি... বলুন';scheduleRestart(120);}}},200);}}
 function pickAlt(r){let best=r[0];for(let i=1;i<r.length;i++){if((r[i].confidence||0)>(best.confidence||0))best=r[i];}return best.transcript;}
-async function listen(){if(!calling||muted||processing||ttsSpeaking||recRunning||listenStarting)return;
+async function listen(){if(!calling||muted||processing||ttsSpeaking||recRunning||listenStarting||!agentControl)return;
 listenStarting=true;
 try{await ensureMic();}finally{listenStarting=false;}
-if(!calling||muted||processing||ttsSpeaking)return;
-startSegment();
-clearTimeout(watchdog);
-watchdog=setTimeout(()=>{if(calling&&!muted&&!processing&&!ttsSpeaking&&Date.now()-lastSrAt>6000)whisperFallback(false);},7000);
-if(!SR){ // SR নাই - শুধু Whisper segment দিয়ে শোনা
-clearTimeout(watchdog);
-watchdog=setTimeout(async()=>{await whisperFallback(true);
-if(calling&&!muted&&!processing&&!ttsSpeaking)listen();},6500);
-setState('listening','● Listening');$('callStatus').textContent='👂 শুনতেছি... বলুন';return;}
-rec=new SR();rec.lang='bn-BD';rec.continuous=true;rec.interimResults=true;rec.maxAlternatives=3;
-rec.onstart=()=>{recRunning=true;setState('listening','● Listening');$('callStatus').textContent='👂 শুনতেছি... বলুন';};
+if(!calling||muted||processing||ttsSpeaking||!agentControl)return;
+startSegment(); // Whisper-ই প্রধান কান, SR শুধু সাথে সাথে লেখা দেখায়
+setState('listening','● Listening');$('callStatus').textContent='👂 শুনতেছি... বলুন';
+if(!SR)return;
+try{rec=new SR();}catch(e){return;}
+rec.lang='bn-BD';rec.continuous=true;rec.interimResults=true;rec.maxAlternatives=3;
+rec.onstart=()=>{recRunning=true;};
 rec.onresult=e=>{let interim='';lastSrAt=Date.now();
 for(let i=e.resultIndex;i<e.results.length;i++){const r=e.results[i];
-if(r.isFinal){finalText=(finalText+' '+pickAlt(r)).trim();}
+if(r.isFinal){srFinalText=(srFinalText+' '+pickAlt(r)).trim();lastSpeechAt=Date.now();utteranceSpeech=true;}
 else interim+=pickAlt(r);}
-const shown=(finalText+' '+interim).trim();
-if(shown)$('callStatus').textContent='👂 '+shown;
-clearTimeout(silenceTimer);
-if(finalText)silenceTimer=setTimeout(()=>handleFinal(finalText),550);};
+const shown=(srFinalText+' '+interim).trim();
+if(shown&&!pendingParts.length)$('callStatus').textContent='👂 '+shown;
+if(!window.MediaRecorder&&srFinalText){clearTimeout(silenceTimer);
+silenceTimer=setTimeout(()=>{const t=srFinalText;srFinalText='';handleFinal(t);},550);}};
 rec.onerror=e=>{recRunning=false;
 if(e.error==='not-allowed'||e.error==='service-not-allowed'){
-$('callStatus').textContent='মাইক অনুমতি দিন ভাই, তারপর আবার Start চাপ দিন।';return;}
-// no-speech/network/aborted: আস্তে কথা থাকলে Whisper দিয়ে বুঝে নাও, তারপর আবার শোনা
-whisperFallback(false);
-scheduleRestart(e.error==='network'?900:300);};
+$('callStatus').textContent='মাইক অনুমতি দিন ভাই, তারপর আবার Start চাপ দিন।';}};
 rec.onend=()=>{recRunning=false;
-if(calling&&!muted&&!processing&&!ttsSpeaking){whisperFallback(false);scheduleRestart(200);}};
-try{rec.start();}catch(e){recRunning=false;scheduleRestart(500);}}
+if(calling&&!muted&&!processing&&!ttsSpeaking&&agentControl)scheduleRestart(250);};
+try{rec.start();}catch(e){recRunning=false;}}
 $('callBtn').onclick=async()=>{if(!SR&&!window.MediaRecorder){$('callStatus').textContent='এই ব্রাউজারে মাইক শোনা চলে না — Chrome ব্যবহার করো।';return;}
 calling=true;muted=false;$('muteBtn').textContent='🔇';
 $('callBtn').disabled=true;$('stopBtn').disabled=false;$('muteBtn').disabled=false;
@@ -1005,7 +1059,7 @@ $('stopBtn').onclick=()=>{calling=false;muted=false;processing=false;clearTimeou
 clearInterval(levelTimer);analyser=null;
 if(micStream){micStream.getTracks().forEach(t=>t.stop());micStream=null;}
 if(micCtx){try{micCtx.close();}catch(e){}micCtx=null;}
-recSegments=[];
+pendingParts=[];srFinalText='';endpointPending=false;utteranceSpeech=false;
 $('callBtn').disabled=false;$('stopBtn').disabled=true;$('muteBtn').disabled=true;$('muteBtn').textContent='🔇';
 setState('idle','● Standby');$('callStatus').textContent='কল শেষ।';};
 let imageData='';
@@ -1069,7 +1123,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, HOME_HTML, "text/html; charset=utf-8")
         elif path == "/health":
             self._send(200, json.dumps({"ok": True, "agent": "SHA ALI Agent",
-                "features": ["call-voice-in-out", "microsoft-voice", "gemini-tts", "face-modes", "camera", "vision", "browser", "web-search", "live-activity", "tools", "continuous-listening", "conversation-memory", "browser-preview", "strong-hearing", "groq-whisper"],
+                "features": ["call-voice-in-out", "microsoft-voice", "gemini-tts", "face-modes", "camera", "vision", "browser", "web-search", "live-activity", "tools", "continuous-listening", "conversation-memory", "browser-preview", "strong-hearing", "groq-whisper", "whisper-primary", "agent-browser", "control-toggle"],
                 "keys": {p: len(keys_for(p)) for p in ("gemini", "groq", "openrouter")}}))
         elif path == "/activity":
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)

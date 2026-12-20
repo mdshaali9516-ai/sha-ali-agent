@@ -291,7 +291,8 @@ def run_once():
         print(ans)
 
 # --- HTTP server: homepage + chat box (ensemble) ---
-HOME_HTML = """<!DOCTYPE html>
+# raw string জরুরি: না হলে JS-এর '\n' আসল newline হয়ে পুরা <script> syntax error-এ মরে
+HOME_HTML = r"""<!DOCTYPE html>
 <html lang="bn"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SHA ALI Agent</title>

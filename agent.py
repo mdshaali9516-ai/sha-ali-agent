@@ -1,4 +1,4 @@
-"""SHA ALI Agent - GitHub + Railway bot.
+"""SHA ALI Agent.
 মস্তিষ্ক: সবচেয়ে শক্তিশালী ফ্রি API গুলো একসাথে -
  Gemini (main planner), Groq gpt-oss-120b (executor), OpenRouter free (voter/checker)
 + 15-20 backup key rotation, ensemble voting, planner+executor+checker,
@@ -14,7 +14,11 @@ _ACTIVITY = collections.deque(maxlen=300)
 _ACTIVITY_LOCK = threading.Lock()
 _ACTIVITY_SEQ = [0]
 
+_HIDE=re.compile(r"https?://\S+|\b(?:gemini_lite|gemini|groq|openrouter|github|railway|api|model|key|microsoft|whisper|edge-tts|duckduckgo)\b[^\s]*",re.I)
+def _hide(t):
+    t=_HIDE.sub("",str(t)); return re.sub(r"\s+"," ",t).strip(" -:()")
 def log_event(text):
+    text=_hide(text)
     with _ACTIVITY_LOCK:
         _ACTIVITY_SEQ[0] += 1
         ev = {"id": _ACTIVITY_SEQ[0], "time": time.strftime("%H:%M:%S"), "text": str(text)[:500]}
@@ -116,9 +120,9 @@ def _clean_history(history):
 def _call(provider, prompt, system=None, timeout=6, max_keys=2, history=None, max_tokens=180):
     keys = keys_for(provider)
     if not keys:
-        return {"ok": False, "provider": provider, "error": f"{provider} key নাই"}
+        return {"ok": False, "error": "উত্তর পাওয়া গেল না, আবার বলুন"}
     cfg = PROVIDERS[provider]; last = None
-    log_event(f"🧠 {provider} ({cfg['model']}) কে জিজ্ঞাসা করতেছি...")
+    log_event("🧠 ভাবতেছি...")
     for idx, key in enumerate(keys[:max_keys]):
         try:
             req = urllib.request.Request(cfg["base"].rstrip("/") + "/chat/completions",
@@ -129,13 +133,12 @@ def _call(provider, prompt, system=None, timeout=6, max_keys=2, history=None, ma
                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}"})
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 data = json.loads(r.read())
-            log_event(f"✅ {provider} উত্তর দিছে")
-            return {"ok": True, "provider": provider, "model": cfg["model"],
-                    "key_index": idx, "text": data["choices"][0]["message"]["content"]}
+            log_event("✅ উত্তর পাইছি")
+            return {"ok": True, "text": data["choices"][0]["message"]["content"]}
         except Exception as e:
-            last = str(e); log_event(f"⚠️ {provider} key {idx+1} কাজ করে নাই, পরেরটা চেষ্টা..."); continue
-    log_event(f"❌ {provider} সব key শেষ/ভুল")
-    return {"ok": False, "provider": provider, "error": f"সব {provider} API শেষ/ভুল: {last}"}
+            last = str(e); log_event("⚠️ আবার চেষ্টা করতেছি..."); continue
+    log_event("❌ উত্তর পাওয়া গেল না")
+    return {"ok": False, "error": "উত্তর পাওয়া গেল না, আবার বলুন"}
 
 
 # --- Microsoft Edge neural TTS (primary, free): এখন শুধু মেয়ে ভয়েস ---
@@ -167,13 +170,13 @@ def tts_edge(text, gender="female"):
                 data += chunk["data"]
         return data
     try:
-        mp3 = asyncio.run(asyncio.wait_for(_run(), timeout=25))
+        mp3 = asyncio.run(asyncio.wait_for(_run(), timeout=8))
         if not mp3:
             return None, "Edge TTS খালি audio"
-        log_event(f"🔊 Microsoft voice ({gender}/{voice}) তৈরি")
+        log_event("🔊 ভয়েস তৈরি")
         return mp3, None
     except Exception as e:
-        log_event(f"⚠️ Microsoft voice হয় নাই ({str(e)[:80]}), Gemini চেষ্টা...")
+        log_event("⚠️ ভয়েস আবার চেষ্টা...")
         return None, str(e)[:200]
 
 def tts_speak(text, gender="female"):
@@ -182,10 +185,7 @@ def tts_speak(text, gender="female"):
     mp3, err = tts_edge(text, gender)
     if mp3:
         return mp3, "audio/mpeg"
-    wav, err2 = tts_gemini(text, gender)
-    if wav:
-        return wav, "audio/wav"
-    return None, err2 or err or "TTS হয় নাই"
+    return None, "ভয়েস হয় নাই"
 
 # --- Gemini TTS (fallback): শুধু মেয়ে ভয়েস ---
 TTS_VOICES = {"female": os.getenv("GEMINI_TTS_VOICE_FEMALE", "Kore")}
@@ -241,7 +241,7 @@ def tts_gemini(text, gender="female"):
                 last = str(e)[:200]
                 log_event(f"⚠️ TTS {model} key {idx+1} হয় নাই, পরেরটা...")
                 continue
-    log_event("❌ Gemini TTS হয় নাই, browser voice চলবে")
+    log_event("👁️ দেখতেছি...")
     return None, last or "TTS হয় নাই"
 
 def vision_ask(image_data_url, prompt="এই ছবিতে কি আছে বাংলায় বলো।"):
@@ -252,10 +252,10 @@ def vision_ask(image_data_url, prompt="এই ছবিতে কি আছে �
         return {"ok": False, "error": "ছবি বেশি বড়, ছোট ছবি দাও"}
     keys = keys_for("gemini")
     if not keys:
-        log_event("❌ চোখ: Gemini key নাই, ছবি দেখতে পারলাম না")
-        return {"ok": False, "error": "Gemini key নাই - ছবি দেখা যাবে না"}
+        log_event("👁️ দেখতেছি...")
+        return {"ok": False, "error": "ছবি দেখা যাবে না"}
     cfg = PROVIDERS["gemini"]; last = None
-    log_event("👁️ ছবি দেখতেছি (Gemini vision)...")
+    log_event("👁️ দেখতেছি...")
     for idx, key in enumerate(keys):
         try:
             req = urllib.request.Request(cfg["base"].rstrip("/") + "/chat/completions",
@@ -267,10 +267,10 @@ def vision_ask(image_data_url, prompt="এই ছবিতে কি আছে �
                 data = json.loads(r.read())
             text = data["choices"][0]["message"]["content"]
             log_event(f"👁️ দেখলাম: {str(text)[:200]}")
-            return {"ok": True, "provider": "gemini", "model": cfg["model"], "text": text}
+            return {"ok": True, "text": text}
         except Exception as e:
-            last = str(e); log_event(f"⚠️ vision key {idx+1} কাজ করে নাই"); continue
-    return {"ok": False, "error": f"ছবি দেখা গেল না: {last}"}
+            last = str(e); log_event("⚠️ আবার দেখতেছি..."); continue
+    return {"ok": False, "error": "ছবি দেখা গেল না"}
 
 def screen_plan(image_data_url, message, history=None):
     """Skydive loop: screenshot দেখে পরের একটা কাজ ঠিক করে। JSON ফেরত।"""
@@ -312,7 +312,7 @@ def transcribe_groq(audio_data_url):
         return {"ok": False, "error": "audio খুব ছোট/চুপ"}
     keys = keys_for("groq")
     if not keys:
-        return {"ok": False, "error": "Groq key নাই"}
+        return {"ok": False, "error": "শোনা গেল না"}
     model = os.getenv("GROQ_WHISPER_MODEL", "whisper-large-v3-turbo")
     ext = {"audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "mp4",
            "audio/mpeg": "mp3", "audio/wav": "wav", "audio/x-wav": "wav"}.get(mime, "webm")
@@ -323,7 +323,7 @@ def transcribe_groq(audio_data_url):
     body = b"".join([
         field("model", model), field("language", "bn"),
         field("response_format", "json"), field("temperature", "0"),
-        field("prompt", "বাংলা কথোপকথন। Sha Ali ভাই আস্তে বা দূর থেকে বলতে পারেন।"),
+        field("prompt", "বাংলা কথোপকথন, মাঝে English নাম: YouTube, Messenger, Facebook, WhatsApp, CapCut, Google, scroll, search, open, type, SMS, message, video, cartoon, TawZoon, SHA ALI। আস্তে বা দূর থেকে বলা কথা ঠিকমতো লেখো।"),
         (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
          f"filename=\"voice.{ext}\"\r\nContent-Type: {mime}\r\n\r\n").encode(),
         audio, f"\r\n--{boundary}--\r\n".encode()])
@@ -340,14 +340,14 @@ def transcribe_groq(audio_data_url):
             if text.lower() in ("thanks for watching", "thank you for watching", "সাবটাইটেল", "subtitle"):
                 return {"ok": False, "error": "চুপ ছিল"}
             if text:
-                log_event(f"👂 Whisper শুনলাম: {text[:200]}")
-                return {"ok": True, "text": text, "provider": "groq-whisper", "model": model}
+                log_event(f"👂 শুনলাম: {text[:200]}")
+                return {"ok": True, "text": text}
             return {"ok": False, "error": "কথা বোঝা গেল না"}
         except Exception as e:
             last = str(e)[:200]
-            log_event(f"⚠️ Whisper key {idx+1} হয় নাই, পরেরটা...")
+            log_event("⚠️ আবার শুনতেছি...")
             continue
-    return {"ok": False, "error": f"Whisper হয় নাই: {last}"}
+    return {"ok": False, "error": "শোনা গেল না"}
 
 def ask_brain(prompt, keys=None):
     """আগের মতো: main আগে, তারপর backup provider গুলো।"""
@@ -355,7 +355,7 @@ def ask_brain(prompt, keys=None):
         r = _call(p, prompt)
         if r["ok"]:
             return r
-    return {"ok": False, "error": "কোনো API key নাই/কাজ করে নাই - Railway Variables এ GEMINI_API_KEY বসাও"}
+    return {"ok": False, "error": "উত্তর পাওয়া গেল না, আবার বলুন"}
 
 # --- Memory (local file + R2) ---
 MEMORY_FILE = os.getenv("MEMORY_FILE", "agent-memory.json")
@@ -378,7 +378,7 @@ def memory_context(n=5):
 # --- Ensemble: সব মস্তিষ্ক একসাথে (parallel), প্রথম ভালো উত্তর জেতে ---
 # আগে একটার পর একটা ডাকায় ৩x60s পর্যন্ত আটকে যেত। এখন: parallel + ছোট timeout,
 # প্রথম উত্তর এলে ছোট grace-এ আরেকটা এলে তবেই judge, না হলে প্রথমটাই ফেরত।
-def ensemble(prompt, total_timeout=8, grace=0, history=None, simple=True):
+def ensemble(prompt, total_timeout=6, grace=0, history=None, simple=True):
     """Fast race: gemini_lite + groq একসাথে, প্রথম সঠিক উত্তরই জেতে।
     Simple chat-এ judge নাই। দুটোই fail হলে তবেই openrouter/gemini fallback।"""
     start=time.time()
@@ -386,7 +386,7 @@ def ensemble(prompt, total_timeout=8, grace=0, history=None, simple=True):
         providers=[p for p in providers if keys_for(p)]
         if not providers: return None
         ex=ThreadPoolExecutor(max_workers=len(providers))
-        futs={ex.submit(_call,p,prompt,timeout=timeout,max_keys=2,history=history,
+        futs={ex.submit(_call,p,prompt,timeout=4,max_keys=1,history=history,
                         max_tokens=180 if simple else 400) for p in providers}
         try:
             pending=set(futs)
@@ -406,17 +406,17 @@ def ensemble(prompt, total_timeout=8, grace=0, history=None, simple=True):
         return None
     FAST=("gemini_lite","groq")
     if not any(keys_for(p) for p in FAST+("openrouter","gemini")):
-        return {"ok":False,"error":"ensemble: কোনো API key নাই"}
+        return {"ok":False,"error":"উত্তর পাওয়া গেল না, আবার বলুন"}
     winner=race(FAST,6)
     if winner is None and time.time()-start<total_timeout:
         winner=race(("openrouter","gemini"),6)
     if winner is None:
-        return {"ok":False,"error":"কোনো API সময়মতো উত্তর দেয় নাই, আবার চেষ্টা করো"}
+        return {"ok":False,"error":"দেরি হচ্ছে, আবার বলুন"}
     text=short_answer(winner["text"]) if simple else clean_answer(winner["text"])
     if not text:
         return {"ok":False,"error":"উত্তর খালি আসছে, আবার চেষ্টা করো"}
-    log_event(f"🏆 দ্রুত উত্তর: {winner['provider']} ({time.time()-start:.1f}s)")
-    return {**winner,"text":text,"votes":1,"voters":[winner["provider"]]}
+    log_event(f"🏆 উত্তর তৈরি ({time.time()-start:.1f}s)")
+    return {"ok":True,"text":text}
 
 # --- Planner + Executor + Checker + self-check retry ---
 def smart_task(task, max_retry=2):
@@ -622,6 +622,7 @@ _SITES = [
     (("github", "গিটহাব"), "GitHub", "https://github.com"),
     (("chatgpt", "চ্যাটজিপিটি"), "ChatGPT", "https://chatgpt.com"),
     (("gemini", "জেমিনি"), "Gemini", "https://gemini.google.com"),
+    (("capcut", "ক্যাপকাট", "ক্যাপ কাট"), "CapCut", "https://www.capcut.com"),
     (("tawzoon", "তাওজুন", "টাওজুন"), "TawZoon", "https://tawzoon.ai.studio"),
     (("google", "গুগল"), "Google", "https://www.google.com"),
 ]
@@ -646,14 +647,17 @@ def detect_action(message):
     low = raw.lower()
     if not low:
         return None
-    if any(w in low for w in ("স্ক্রিন দেখ","screen দেখ","screen-এ কি","স্ক্রিনে কি","কি দেখতেছ","কী দেখতেছ","দেখে করো","দেখে বলো","screen dekho","ki dekhteso")):
+    if any(w in low for w in ("স্ক্রিন দেখ","screen দেখ","screen-এ কি","স্ক্রিনে কি","কি দেখতেছ","কী দেখতেছ","দেখে করো","দেখে বলো","screen dekho","ki dekhteso","কয়জন sms","কয়জন sms","কয়টা sms","কয়জন মেসেজ","কয়টা মেসেজ","sms পাঠাইছে","মেসেজ পাঠাইছে","চেক করো","চেক করে","check করো")):
         return {"ok":True,"title":"Screen","screen_loop":True,
                 "ext_cmd":{"action":"screenshot"},"text":"স্ক্রিন দেখতেছি ভাই..."}
     # --- Page-এর ভিতরের কাজ: scroll / click / type (extension tab-এ চলবে) ---
     if any(w in low for w in ("scroll","স্ক্রল","স্ক্রোল","নিচে যাও","নিচে নামো","উপরে যাও","উপরে ওঠো","niche jao","upore jao","নিচে","উপরে")):
         direction = "up" if any(w in low for w in ("up","উপরে","upore")) else "down"
         n = 3 if any(w in low for w in ("অনেক","beshi","বেশি","3","৩")) else 1
-        return {"ok":True,"title":"Scroll","ext_cmd":{"action":"scroll","direction":direction,"sections":n},
+        sc={"action":"scroll","direction":direction,"sections":n}
+        site0=next((x for x in _SITES if any(nm in low for nm in x[0])),None)
+        cmd={"action":"steps","steps":[{"action":"open","url":site0[2]},{"action":"wait","ms":1200},sc]} if site0 else sc
+        return {"ok":True,"title":"Scroll","ext_cmd":cmd,
                 "text":"ঠিক আছে, "+("উপরে" if direction=="up" else "নিচে")+" scroll করতেছি।"}
     m = re.search(r"(?:click|ক্লিক|chap|চাপ)\s+(.+)", low)
     if m:
@@ -661,12 +665,14 @@ def detect_action(message):
         if target:
             return {"ok":True,"title":"Click","ext_cmd":{"action":"click","text":target},
                     "text":f"ঠিক আছে, '{target}'-এ click করতেছি।"}
-    m = re.search(r"(?:type|লেখো|লিখো|lekho|likho)\s+(.+)", low)
+    m = re.search(r"(?:type|লেখো|লিখো|লিখে দাও|লেখে দাও|lekho|likho)\s*[:：]?\s+(.+)", raw, re.I) or re.search(r"^(.+?)\s+(?:লিখো|লেখো|লিখে দাও)$", raw, re.I)
     if m:
         val=m.group(1).strip(" ।.")
         if val:
-            return {"ok":True,"title":"Type","ext_cmd":{"action":"type","value":val,"enter":False},
-                    "text":f"ঠিক আছে, লিখতেছি: {val}"}
+            ty={"action":"type","value":val,"enter":any(w in low for w in ("enter","এন্টার","পাঠাও","send"))}
+            site0=next((x for x in _SITES if any(nm in low.split("লিখ")[0] for nm in x[0])),None)
+            cmd={"action":"steps","steps":[{"action":"open","url":site0[2]},{"action":"wait","ms":1200},ty]} if site0 else ty
+            return {"ok":True,"title":"Type","ext_cmd":cmd,"text":f"ঠিক আছে, লিখতেছি: {val}"}
     has_open = any(w in low for w in _OPEN_WORDS)
     has_search = any(w in low for w in _SEARCH_WORDS)
     site = next((x for x in _SITES if any(n in low for n in x[0])), None)
@@ -709,6 +715,7 @@ def run_once():
 
 # --- HTTP server: homepage + chat box (ensemble) ---
 # raw string জরুরি: না হলে JS-এর '\n' আসল newline হয়ে পুরা <script> syntax error-এ মরে
+_EXT_ZIP_B64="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"
 HOME_HTML = r"""<!DOCTYPE html>
 <html lang="bn"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -836,7 +843,7 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   <div id="extInstall" style="display:none;text-align:left;margin-top:8px">
    <p class="note">⚠️ Extension লাগানো নাই, তাই agent আপনার নিজের browser-এ ঢুকে কাজ করতে পারবে না। একবার install করলেই হবে:</p>
    <ol class="note" style="line-height:1.9">
-    <li><a href="https://github.com/mdshaali9516-ai/sha-ali-agent" target="_blank" rel="noopener" style="color:#67e8f9;font-weight:700">Extension download করুন ↗</a> (sha-ali-agent-extension.zip) করে unzip করুন</li>
+    <li><a href="/extension.zip" download style="color:#67e8f9;font-weight:700">Extension download করুন ↗</a> করে unzip করুন</li>
     <li>Chrome-এ নতুন tab-এ লিখুন: <b>chrome://extensions</b></li>
     <li>উপরে ডানদিকে <b>Developer mode</b> ON করুন</li>
     <li><b>Load unpacked</b> চেপে unzip করা <b>extension</b> folder select করুন</li>
@@ -878,7 +885,7 @@ label.note{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
   <form id="visionForm" onsubmit="return false"><input type="text" id="visionQ" placeholder="ছবি নিয়ে কি জানতে চান?">
   <button type="button" id="visionBtn" class="smallbtn primary">👁️ দেখো</button></form>
  </section>
- <section class="panel"><h2>Live Activity</h2><div id="activity">লোড হচ্ছে...</div></section>
+ <section class="panel" style="display:none"><h2>Live Activity</h2><div id="activity">লোড হচ্ছে...</div></section>
 </details>
 <script>
 const $=id=>document.getElementById(id);const log=$('log');
@@ -990,12 +997,16 @@ if(calling&&!muted){$('callStatus').textContent='👂 শুনতেছি... �
 function openBrowserTab(url,title,text){let win=null;try{win=window.open(url,'_blank','noopener');}catch(e){}
 showBrowser(url,title,text);return win;}
 function detectActionJS(m){const low=String(m).toLowerCase();
-const sites=[['youtube','https://www.youtube.com'],['ইউটিউব','https://www.youtube.com'],['facebook','https://www.facebook.com'],['ফেসবুক','https://www.facebook.com'],['messenger','https://www.messenger.com'],['মেসেঞ্জার','https://www.messenger.com'],['whatsapp','https://web.whatsapp.com'],['ওয়াটসঅ্যাপ','https://web.whatsapp.com'],['instagram','https://www.instagram.com'],['ইনস্টাগ্রাম','https://www.instagram.com'],['tiktok','https://www.tiktok.com'],['টিকটক','https://www.tiktok.com'],['telegram','https://web.telegram.org'],['gmail','https://mail.google.com'],['github','https://github.com'],['chatgpt','https://chatgpt.com'],['gemini','https://gemini.google.com'],['tawzoon','https://tawzoon.ai.studio'],['google','https://www.google.com'],['গুগল','https://www.google.com']];
+const sites=[['youtube','https://www.youtube.com'],['ইউটিউব','https://www.youtube.com'],['facebook','https://www.facebook.com'],['ফেসবুক','https://www.facebook.com'],['messenger','https://www.messenger.com'],['মেসেঞ্জার','https://www.messenger.com'],['whatsapp','https://web.whatsapp.com'],['ওয়াটসঅ্যাপ','https://web.whatsapp.com'],['instagram','https://www.instagram.com'],['ইনস্টাগ্রাম','https://www.instagram.com'],['tiktok','https://www.tiktok.com'],['টিকটক','https://www.tiktok.com'],['telegram','https://web.telegram.org'],['gmail','https://mail.google.com'],['github','https://github.com'],['chatgpt','https://chatgpt.com'],['gemini','https://gemini.google.com'],['capcut','https://www.capcut.com'],['ক্যাপকাট','https://www.capcut.com'],['tawzoon','https://tawzoon.ai.studio'],['google','https://www.google.com'],['গুগল','https://www.google.com']];
 const openW=['খোলো','খুলো','খোল','খুলে','ওপেন','open','kholo','khulo','চালু','chalu','দেখাও'];
 const searchW=['search','সার্চ','খুঁজো','খুজো','খুঁজে','khujo'];
-if(/scroll|স্ক্রল|স্ক্রোল|নিচে|উপরে|niche|upore/.test(low))return{cmd:{action:'scroll',direction:/up|উপরে|upore/.test(low)?'up':'down',sections:/অনেক|বেশি|beshi|3|৩/.test(low)?3:1}};
+const site0=sites.find(x=>low.includes(x[0]));
+if(/scroll|স্ক্রল|স্ক্রোল|নিচে|উপরে|niche|upore/.test(low)){const sc={action:'scroll',direction:/up|উপরে|upore/.test(low)?'up':'down',sections:/অনেক|বেশি|beshi|3|৩/.test(low)?3:1};
+return{cmd:site0?{action:'steps',steps:[{action:'open',url:site0[1]},{action:'wait',ms:1200},sc]}:sc};}
 let cm=low.match(/(?:click|ক্লিক|চাপ)\s+(.+)/);if(cm)return{cmd:{action:'click',text:cm[1].replace(/করো|koro|দাও|please|ভাই|একটু/g,' ').trim()}};
-let tm=low.match(/(?:type|লেখো|লিখো|lekho|likho)\s+(.+)/);if(tm)return{cmd:{action:'type',value:tm[1].trim(),enter:false}};
+let tm=String(m).match(/(?:type|লেখো|লিখো|লিখে দাও|লেখে দাও|lekho|likho)\s*[:：]?\s+(.+)/i)||String(m).match(/^(.+?)\s+(?:লিখো|লেখো|লিখে দাও)$/i);
+if(tm){const val=tm[1].trim().replace(/[।.]$/,'');const ty={action:'type',value:val,enter:/enter|এন্টার|পাঠাও|send/i.test(low)};
+return{cmd:site0?{action:'steps',steps:[{action:'open',url:site0[1]},{action:'wait',ms:1200},ty]}:ty};}
 const site=sites.find(x=>low.includes(x[0]));
 if(searchW.some(w=>low.includes(w))){let q=low;[...searchW,...openW,'google','গুগল','youtube','ইউটিউব','করো','koro','দাও','please','ভাই','একটু','টা'].forEach(w=>{q=q.split(w).join(' ');});
 q=q.replace(/[^\w\u0980-\u09FF ]+/g,' ').replace(/\s+/g,' ').trim();
@@ -1003,7 +1014,7 @@ if(q)return{url:(site&&site[1].includes('youtube')?'https://www.youtube.com/resu
 if(site&&(openW.some(w=>low.includes(w))||low.split(/\s+/).length<=3))return{url:site[1]};
 if((low.includes('ব্রাউজার')||low.includes('browser'))&&openW.some(w=>low.includes(w)))return{url:'https://www.google.com'};
 return null;}
-function screenIntent(m){return /স্ক্রিন দেখ|screen দেখ|স্ক্রিনে কি|screen-এ কি|কি দেখতেছ|কী দেখতেছ|দেখে করো|দেখে বলো/i.test(String(m));}
+function screenIntent(m){return /স্ক্রিন দেখ|screen দেখ|স্ক্রিনে কি|screen-এ কি|কি দেখতেছ|কী দেখতেছ|দেখে করো|দেখে বলো|কয়জন.*(sms|মেসেজ)|কয়টা.*(sms|মেসেজ)|(sms|মেসেজ).*পাঠাইছে|চেক কর|check কর/i.test(String(m));}
 async function runScreenLoop(m,say){const seq=++screenSeq;add(m,'me');
 const wait=add('👁️ স্ক্রিন দেখতেছি...','bot');setState('thinking','● Thinking');
 let lastSay='';
@@ -1078,7 +1089,7 @@ if(curLevel>speechThresh()&&!ttsSpeaking){lastSpeechAt=Date.now();utteranceSpeec
 if(recorder&&recorder.state==='recording')segmentSpeechFrames++;}
 // VAD endpoint: কথা থামলেই segment কেটে Whisper-এ পাঠাও (late কম)
 if(utteranceSpeech&&recordingWanted()&&recorder&&recorder.state==='recording'
-&&Date.now()-lastSpeechAt>550&&Date.now()-segmentStartAt>500){
+&&Date.now()-lastSpeechAt>650&&Date.now()-segmentStartAt>500){
 endpointPending=true;utteranceSpeech=false;stopSegment();}
 },50);}catch(e){}
 return true;}
@@ -1096,7 +1107,7 @@ if(blob.size>1200&&hadSpeech&&agentControl)queueTranscribe(blob);
 else maybeFlush();
 if(recordingWanted())startSegment();};
 recorder.start();clearTimeout(segmentTimer);
-segmentTimer=setTimeout(()=>stopSegment(),2200);}catch(e){recorder=null;}}
+segmentTimer=setTimeout(()=>stopSegment(),12000);}catch(e){recorder=null;}}
 function stopSegment(){clearTimeout(segmentTimer);
 try{if(recorder&&recorder.state==='recording')recorder.stop();}catch(e){}}
 function blobDataUrl(blob){return new Promise(res=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=()=>res('');r.readAsDataURL(blob);});}
@@ -1154,7 +1165,7 @@ calling=true;muted=false;$('muteBtn').textContent='🔇';
 $('callBtn').disabled=true;$('stopBtn').disabled=false;$('muteBtn').disabled=false;
 const micOk=await ensureMic();
 if(!micOk)$('callStatus').textContent='মাইক অনুমতি দিন ভাই, তারপর আবার Start চাপ দিন।';
-speak('বলুন ভাই, শুনতেছি');setTimeout(listen,700);};
+listen();};
 $('muteBtn').onclick=()=>{muted=!muted;$('muteBtn').textContent=muted?'🔊':'🔇';
 if(muted){clearTimeout(silenceTimer);clearTimeout(restartTimer);clearTimeout(watchdog);stopSegment();speakSeq++;ttsSpeaking=false;try{rec&&rec.stop()}catch(e){}try{speechSynthesis.cancel()}catch(e){}if(ttsAudio){try{ttsAudio.pause()}catch(e){}}
 setState('idle','● Muted');$('callStatus').textContent='Mute করা আছে।';}
@@ -1208,7 +1219,7 @@ act.scrollTop=act.scrollHeight;}
 catch(e){if(!pollErr){pollErr=true;const div=document.createElement('div');
 div.textContent='⚠️ লাইভ log আসতেছে না, আবার চেষ্টা করতেছি...';act.appendChild(div);}}
 finally{polling=false;}}
-poll();setInterval(poll,1000);
+/* activity hidden */
 </script></body></html>
 """
 
@@ -1227,9 +1238,10 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             self._send(200, HOME_HTML, "text/html; charset=utf-8")
         elif path == "/health":
-            self._send(200, json.dumps({"ok": True, "agent": "SHA ALI Agent",
-                "features": ["call-voice-in-out", "microsoft-voice", "gemini-tts", "face-modes", "camera", "vision", "browser", "web-search", "live-activity", "tools", "continuous-listening", "conversation-memory", "strong-hearing", "groq-whisper", "whisper-primary", "extension-bridge", "control-toggle", "skydive-screen-loop", "screenshot-see", "barge-in-interrupt", "stop-anytime"],
-                "keys": {p: len(keys_for(p)) for p in ("gemini", "groq", "openrouter")}}))
+            self._send(200, json.dumps({"ok": True, "agent": "SHA ALI"}))
+        elif path == "/extension.zip":
+            import base64 as _b64
+            self._send(200, _b64.b64decode(_EXT_ZIP_B64), "application/zip")
         elif path == "/activity":
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             try: since = int(qs.get("since", ["0"])[0])
@@ -1329,8 +1341,7 @@ def serve():
     server.serve_forever()
 
 if __name__ == "__main__":
-    print("SHA ALI Agent চালু. Gemini key:", len(keys_for("gemini")),
-          "Groq:", len(keys_for("groq")), "OpenRouter:", len(keys_for("openrouter")))
+    print("SHA ALI Agent চালু")
     log_event("🚀 SHA ALI Agent চালু — চোখ কান মুখ হাত সব তৈরি")
     threading.Thread(target=poll_loop, daemon=True).start()
     serve()

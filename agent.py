@@ -272,6 +272,27 @@ def vision_ask(image_data_url, prompt="এই ছবিতে কি আছে �
             last = str(e); log_event(f"⚠️ vision key {idx+1} কাজ করে নাই"); continue
     return {"ok": False, "error": f"ছবি দেখা গেল না: {last}"}
 
+def screen_plan(image_data_url, message, history=None):
+    """Skydive loop: screenshot দেখে পরের একটা কাজ ঠিক করে। JSON ফেরত।"""
+    prompt = ("তুমি SHA ALI Agent, user-এর browser screen দেখতেছো। User বলছে: " + str(message)[:500] +
+      "\nScreenshot দেখে শুধু পরের একটা ধাপ ঠিক করো। শুধু JSON দাও, অন্য কিছু না:\n"
+      '{"say":"বাংলায় ছোট করে কি দেখলা/কি করতেছো","done":false,"cmd":{"action":"click","text":"বাটনের লেখা"}}\n'
+      "cmd action শুধু: click(text), type(value,enter), scroll(direction up/down,sections), open(url), wait(ms), null। "
+      "কাজ শেষ হলে done:true, cmd:null। Password/OTP/টাকার কাজ হলে cmd:null, done:true, say-তে বলো এটা user নিজে করবে। "
+      "Send/Delete/Pay জাতীয় বাটনে click করার আগে done:true দিয়ে user-কে জিজ্ঞেস করো।")
+    r = vision_ask(image_data_url, prompt)
+    if not r.get("ok"): return r
+    m = re.search(r"\{.*\}", r.get("text",""), re.S)
+    try: plan = json.loads(m.group(0)) if m else {}
+    except Exception: plan = {}
+    cmd = plan.get("cmd") if isinstance(plan.get("cmd"), dict) else None
+    if cmd and str(cmd.get("action","")).lower() not in ("click","type","scroll","open","wait"):
+        cmd = None
+    if cmd and cmd["action"] == "open" and not str(cmd.get("url","")).startswith("http"):
+        cmd = None
+    return {"ok": True, "say": short_answer(str(plan.get("say") or r.get("text","")), 2, 300),
+            "done": bool(plan.get("done")) or cmd is None, "cmd": cmd}
+
 def transcribe_groq(audio_data_url):
     """কান (শক্তিশালী): দূর/আস্তে কথা Groq Whisper দিয়ে বাংলা লেখা বানায়।
     audio_data_url = data:audio/webm;base64,... (MediaRecorder chunk)।
@@ -625,6 +646,9 @@ def detect_action(message):
     low = raw.lower()
     if not low:
         return None
+    if any(w in low for w in ("স্ক্রিন দেখ","screen দেখ","screen-এ কি","স্ক্রিনে কি","কি দেখতেছ","কী দেখতেছ","দেখে করো","দেখে বলো","screen dekho","ki dekhteso")):
+        return {"ok":True,"title":"Screen","screen_loop":True,
+                "ext_cmd":{"action":"screenshot"},"text":"স্ক্রিন দেখতেছি ভাই..."}
     # --- Page-এর ভিতরের কাজ: scroll / click / type (extension tab-এ চলবে) ---
     if any(w in low for w in ("scroll","স্ক্রল","স্ক্রোল","নিচে যাও","নিচে নামো","উপরে যাও","উপরে ওঠো","niche jao","upore jao","নিচে","উপরে")):
         direction = "up" if any(w in low for w in ("up","উপরে","upore")) else "down"
@@ -877,6 +901,14 @@ function setVoiceGender(g){voiceGender='female';localStorage.setItem('shaali_voi
 speak('আসসালামু আলাইকুম, আমি SHA ALI। বলুন, আজ আপনার জন্য কী করতে পারি?');}
 let ttsAudio=null,ttsSpeaking=false,speakSeq=0;
 function speakDone(){ttsSpeaking=false;setState(calling&&!muted?'listening':'idle',calling&&!muted?'● Listening':'● Standby');}
+let screenSeq=0,chatAbort=null;
+function interruptSpeak(){speakSeq++;ttsSpeaking=false;try{speechSynthesis.cancel();}catch(e){}
+if(ttsAudio){try{ttsAudio.pause();}catch(e){}ttsAudio=null;}
+setState(calling&&!muted?'listening':'idle',calling&&!muted?'● Listening':'● Standby');
+if(calling&&!muted){$('callStatus').textContent='👂 বলুন ভাই, শুনতেছি';scheduleRestart(150);}}
+function stopAll(){screenSeq++;browserSeq++;if(chatAbort)try{chatAbort.abort();}catch(e){}
+interruptSpeak();if(extReady())sendExtCommand({action:'stop'});
+browserStep('✋ থামলাম — আপনার কথা শুনতেছি।');}
 function browserSpeak(text){try{const u=new SpeechSynthesisUtterance(text);u.lang='bn-BD';u.rate=1.03;
 const v=pickVoice();if(v)u.voice=v;u.pitch=1.08;
 u.onstart=()=>{ttsSpeaking=true;setState('speaking','● Speaking');};u.onend=speakDone;u.onerror=speakDone;
@@ -904,7 +936,7 @@ const parts=clean.match(/[^।.!?\n]+[।.!?]?/g).map(x=>x.trim()).filter(Boolea
 const chunks=parts.slice(0,4);
 // সব chunk-এর TTS একসাথে prefetch - প্রথমটা বাজতে বাজতে বাকিগুলো তৈরি
 const prefetched=chunks.map(c=>fetchTts(c,seq));
-for(let i=0;i<chunks.length;i++){if(seq!==speakSeq||muted)break;await playTts(prefetched[i],chunks[i],seq);if(i<chunks.length-1)await new Promise(r=>setTimeout(r,120));}
+for(let i=0;i<chunks.length;i++){if(seq!==speakSeq||muted)break;await playTts(prefetched[i],chunks[i],seq);if(i<chunks.length-1)await new Promise(r=>setTimeout(r,40));}
 if(seq===speakSeq)speakDone();}
 let faceMode='female';localStorage.setItem('shaali_face_mode','female');
 function markFace(){document.body.dataset.face='female';}
@@ -971,21 +1003,50 @@ if(q)return{url:(site&&site[1].includes('youtube')?'https://www.youtube.com/resu
 if(site&&(openW.some(w=>low.includes(w))||low.split(/\s+/).length<=3))return{url:site[1]};
 if((low.includes('ব্রাউজার')||low.includes('browser'))&&openW.some(w=>low.includes(w)))return{url:'https://www.google.com'};
 return null;}
+function screenIntent(m){return /স্ক্রিন দেখ|screen দেখ|স্ক্রিনে কি|screen-এ কি|কি দেখতেছ|কী দেখতেছ|দেখে করো|দেখে বলো/i.test(String(m));}
+async function runScreenLoop(m,say){const seq=++screenSeq;add(m,'me');
+const wait=add('👁️ স্ক্রিন দেখতেছি...','bot');setState('thinking','● Thinking');
+let lastSay='';
+for(let step=0;step<6;step++){if(seq!==screenSeq||!agentControl){wait.textContent='✋ থামলাম।';return wait.textContent;}
+const shot=await sendExtCommand({action:'screenshot'});
+if(seq!==screenSeq)return '';
+if(!shot||!shot.ok||!shot.image){wait.textContent='⚠️ স্ক্রিন দেখা গেল না: '+((shot&&shot.error)||'extension নাই — PC-তে extension ON করুন');
+browserStep(wait.textContent);if(say)speak(wait.textContent);return wait.textContent;}
+browserStep('👁️ স্ক্রিন দেখলাম: '+(shot.title||shot.url||''));
+let d;try{d=await post('/screen',{image:shot.image,message:m});}catch(e){d=null;}
+if(seq!==screenSeq)return '';
+if(!d||!d.ok){wait.textContent='⚠️ স্ক্রিন বুঝতে পারলাম না, আবার বলুন ভাই।';if(say)speak(wait.textContent);return wait.textContent;}
+lastSay=d.say||'';wait.textContent=lastSay;if(say&&lastSay)speak(lastSay);
+if(d.done||!d.cmd){history.push({role:'user',content:m},{role:'assistant',content:lastSay});history=history.slice(-20);
+setState(calling&&!muted?'listening':'idle',calling&&!muted?'● Listening':'● Standby');return lastSay;}
+browserStep('🖱️ করতেছি: '+d.cmd.action+(d.cmd.text?': '+d.cmd.text:''));
+const r=await sendExtCommand(d.cmd);
+if(seq!==screenSeq)return '';
+browserStep(r&&r.ok?'✅ ধাপ শেষ, আবার স্ক্রিন দেখি':'⚠️ হয় নাই: '+((r&&r.error)||''));
+if(!r||!r.ok){wait.textContent=lastSay+' (কাজটা হয় নাই ভাই)';return wait.textContent;}
+await new Promise(r2=>setTimeout(r2,500));}
+wait.textContent=lastSay+' (৬ ধাপ শেষ, আবার বললে আবার করবো)';return wait.textContent;}
 async function ask(m,say){add(m,'me');const wait=add('ভাবতেছি...','bot');setState('thinking','● Thinking');
 const urlM=String(m).match(/https?:\/\/\S+|(?:www\.)?[\w-]+\.(?:com|net|org|io|app|bd|ai|co)(?:\/\S*)?/i);
+if(/^(থামো|থাম|stop|বন্ধ করো|বন্ধ)$/i.test(String(m).trim())){stopAll();wait.textContent='✋ থামলাম ভাই, বলুন।';return wait.textContent;}
+if(screenIntent(m)&&agentControl){log.removeChild(wait);return runScreenLoop(m,say);}
 let preTab=null,openedUrl=null,extSentUrl=null;const act=agentControl?detectActionJS(m):null;
 if(!agentControl&&(detectActionJS(m)||urlM)){wait.textContent='✋ Agent Control OFF আছে — আপনি control-এ আছেন। কাজ করাতে উপরের বাটনে ON করুন।';setState('idle','● Standby');return wait.textContent;}
 if(act&&act.cmd){if(extReady()){sendExtCommand(act.cmd).then(r=>browserStep(r&&r.ok?'✅ কাজ শেষ: '+act.cmd.action:'⚠️ হয় নাই: '+((r&&r.error)||'')));}else browserStep('⚠️ Extension নাই — scroll/click করতে extension install করুন।');}
 else if(act){if(extReady()){extSentUrl=act.url;sendExtCommand({action:'open',url:act.url}).then(r=>browserStep(r&&r.ok?'✅ আপনার browser-এ খোলা শেষ: '+act.url:'⚠️ Extension পারে নাই: '+((r&&r.error)||'')));openedUrl=act.url;}else{try{const w=window.open(act.url,'_blank','noopener');if(w)openedUrl=act.url;}catch(e){}}}
 else if(urlM){try{preTab=window.open('about:blank','_blank');}catch(e){}}
-try{const d=await post('/chat',{message:m,history:history});const t=d.ok?d.text:('ভুল: '+(d.error||'উত্তর আসে নাই'));wait.textContent=t;
+try{chatAbort=new AbortController();
+const d=await fetch('/chat',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json'},
+body:JSON.stringify({message:m,history:history}),signal:chatAbort.signal}).then(r=>r.json());const t=d.ok?d.text:('ভুল: '+(d.error||'উত্তর আসে নাই'));wait.textContent=t;
 if(d.ok){history.push({role:'user',content:m},{role:'assistant',content:t});history=history.slice(-20);}
 if(d.ext_cmd&&agentControl&&!act){if(extReady())sendExtCommand(d.ext_cmd).then(r=>browserStep(r&&r.ok?'✅ কাজ শেষ':'⚠️ হয় নাই: '+((r&&r.error)||'')));else browserStep('⚠️ Extension নাই।');}
 if(d.open_url&&agentControl){if(d.open_url!==openedUrl&&d.open_url!==extSentUrl){if(extReady()){sendExtCommand({action:'open',url:d.open_url});}else if(preTab&&!preTab.closed){try{preTab.location=d.open_url;}catch(e){}}else{try{window.open(d.open_url,'_blank','noopener');}catch(e){}}}
 showBrowser(d.open_url,d.title,t);}else if(preTab&&!preTab.closed){try{preTab.close();}catch(e){}}
 setState(calling&&!muted?'listening':'idle',calling&&!muted?'● Listening':'● Standby');
 if(say&&d.ok)speak(t);return t;}
-catch(e){if(preTab&&!preTab.closed){try{preTab.close();}catch(_){}}wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';setState('idle','● Standby');return '';}}
+catch(e){if(preTab&&!preTab.closed){try{preTab.close();}catch(_){}}
+if(e&&e.name==='AbortError'){wait.textContent='✋ থামলাম।';return '';}
+wait.textContent='ভুল: সার্ভারে পৌঁছানো যায় নাই';setState('idle','● Standby');return '';}}
 let chatBusy=false;async function sendChat(e){if(e)e.preventDefault();if(chatBusy)return;const m=$('q').value.trim();if(!m)return;chatBusy=true;$('q').value='';$('b').disabled=true;try{await ask(m,false);}finally{chatBusy=false;$('b').disabled=false;$('q').focus();}}
 $('f').addEventListener('submit',sendChat);$('b').addEventListener('click',sendChat);
 let rec=null,processing=false,finalText='',silenceTimer=null,restartTimer=null,recRunning=false,listenStarting=false;
@@ -1011,11 +1072,13 @@ let sum=0;for(let i=0;i<buf.length;i++)sum+=buf[i]*buf[i];
 curLevel=Math.sqrt(sum/buf.length);
 if(curLevel<noiseFloor*1.5)noiseFloor=noiseFloor*0.95+curLevel*0.05;
 if(recorder&&recorder.state==='recording'&&curLevel>segmentLevel)segmentLevel=curLevel;
-if(curLevel>speechThresh()){lastSpeechAt=Date.now();utteranceSpeech=true;
+if(ttsSpeaking&&calling&&!muted){if(curLevel>Math.max(0.022,speechThresh()*4)){window.__barge=(window.__barge||0)+1;
+if(window.__barge>=4){window.__barge=0;interruptSpeak();}}else window.__barge=0;}
+if(curLevel>speechThresh()&&!ttsSpeaking){lastSpeechAt=Date.now();utteranceSpeech=true;
 if(recorder&&recorder.state==='recording')segmentSpeechFrames++;}
 // VAD endpoint: কথা থামলেই segment কেটে Whisper-এ পাঠাও (late কম)
 if(utteranceSpeech&&recordingWanted()&&recorder&&recorder.state==='recording'
-&&Date.now()-lastSpeechAt>850&&Date.now()-segmentStartAt>500){
+&&Date.now()-lastSpeechAt>550&&Date.now()-segmentStartAt>500){
 endpointPending=true;utteranceSpeech=false;stopSegment();}
 },50);}catch(e){}
 return true;}
@@ -1033,7 +1096,7 @@ if(blob.size>1200&&hadSpeech&&agentControl)queueTranscribe(blob);
 else maybeFlush();
 if(recordingWanted())startSegment();};
 recorder.start();clearTimeout(segmentTimer);
-segmentTimer=setTimeout(()=>stopSegment(),3000);}catch(e){recorder=null;}}
+segmentTimer=setTimeout(()=>stopSegment(),2200);}catch(e){recorder=null;}}
 function stopSegment(){clearTimeout(segmentTimer);
 try{if(recorder&&recorder.state==='recording')recorder.stop();}catch(e){}}
 function blobDataUrl(blob){return new Promise(res=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=()=>res('');r.readAsDataURL(blob);});}
@@ -1052,7 +1115,9 @@ if(t&&agentControl&&!(t===lastHandledText&&Date.now()-lastHandledAt<8000))handle
 else if(calling&&!muted&&agentControl)$('callStatus').textContent='👂 শুনতেছি... বলুন';}
 function scheduleRestart(delay){clearTimeout(restartTimer);
 restartTimer=setTimeout(()=>{if(calling&&!muted&&!processing&&!ttsSpeaking&&agentControl)listen();},delay||200);}
-async function handleFinal(t){if(!t||processing||!agentControl)return;processing=true;finalText='';
+async function handleFinal(t){if(!t||!agentControl)return;
+if(processing){stopAll();processing=false;} // নতুন কথা = আগের কাজ থামাও (Skydive interrupt)
+processing=true;finalText='';
 lastHandledText=t;lastHandledAt=Date.now();clearTimeout(watchdog);stopSegment();
 try{rec&&rec.stop();}catch(e){}
 $('callStatus').textContent='শুনলাম: '+t;
@@ -1143,7 +1208,7 @@ act.scrollTop=act.scrollHeight;}
 catch(e){if(!pollErr){pollErr=true;const div=document.createElement('div');
 div.textContent='⚠️ লাইভ log আসতেছে না, আবার চেষ্টা করতেছি...';act.appendChild(div);}}
 finally{polling=false;}}
-poll();setInterval(poll,1500);
+poll();setInterval(poll,1000);
 </script></body></html>
 """
 
@@ -1163,7 +1228,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, HOME_HTML, "text/html; charset=utf-8")
         elif path == "/health":
             self._send(200, json.dumps({"ok": True, "agent": "SHA ALI Agent",
-                "features": ["call-voice-in-out", "microsoft-voice", "gemini-tts", "face-modes", "camera", "vision", "browser", "web-search", "live-activity", "tools", "continuous-listening", "conversation-memory", "strong-hearing", "groq-whisper", "whisper-primary", "extension-bridge", "control-toggle"],
+                "features": ["call-voice-in-out", "microsoft-voice", "gemini-tts", "face-modes", "camera", "vision", "browser", "web-search", "live-activity", "tools", "continuous-listening", "conversation-memory", "strong-hearing", "groq-whisper", "whisper-primary", "extension-bridge", "control-toggle", "skydive-screen-loop", "screenshot-see", "barge-in-interrupt", "stop-anytime"],
                 "keys": {p: len(keys_for(p)) for p in ("gemini", "groq", "openrouter")}}))
         elif path == "/activity":
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -1174,9 +1239,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, json.dumps({"ok": False, "error": "not found"}))
 
     def do_POST(self):
-        if self.path not in ("/chat", "/browser", "/vision", "/search", "/tts", "/transcribe"):
+        if self.path not in ("/chat", "/browser", "/vision", "/search", "/tts", "/transcribe", "/screen"):
             return self._send(404, json.dumps({"ok": False, "error": "not found"}))
-        limit = 7_000_000 if self.path == "/vision" else 4_500_000 if self.path == "/transcribe" else 20000
+        limit = 7_000_000 if self.path in ("/vision","/screen") else 4_500_000 if self.path == "/transcribe" else 20000
         try:
             length = min(int(self.headers.get("Content-Length") or 0), limit)
             payload = json.loads(self.rfile.read(length) or b"{}")
@@ -1189,6 +1254,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, json.dumps({"ok": False, "error": mime}, ensure_ascii=False))
         if self.path == "/transcribe":
             result = transcribe_groq(payload.get("audio", ""))
+            return self._send(200, json.dumps(result, ensure_ascii=False))
+        if self.path == "/screen":
+            result = screen_plan(str(payload.get("image","")), str(payload.get("message",""))[:500])
+            log_event(f"👁️ Screen plan: done={result.get('done')} cmd={result.get('cmd')}")
             return self._send(200, json.dumps(result, ensure_ascii=False))
         if self.path == "/search":
             q = str(payload.get("query", "")).strip()

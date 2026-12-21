@@ -254,9 +254,10 @@ def vision_ask(image_data_url, prompt="এই ছবিতে কি আছে �
     if not keys:
         log_event("👁️ দেখতেছি...")
         return {"ok": False, "error": "ছবি দেখা যাবে না"}
-    cfg = PROVIDERS["gemini"]; last = None
+    last=None
     log_event("👁️ দেখতেছি...")
-    for idx, key in enumerate(keys):
+    for cfg in (PROVIDERS["gemini"],PROVIDERS["gemini_lite"]):
+     for idx, key in enumerate(keys):
         try:
             req = urllib.request.Request(cfg["base"].rstrip("/") + "/chat/completions",
                 data=json.dumps({"model": cfg["model"], "messages": [{"role": "user", "content": [
@@ -272,13 +273,13 @@ def vision_ask(image_data_url, prompt="এই ছবিতে কি আছে �
             last = str(e); log_event("⚠️ আবার দেখতেছি..."); continue
     return {"ok": False, "error": "ছবি দেখা গেল না"}
 
-def screen_plan(image_data_url, message, history=None):
+def screen_plan(image_data_url, message, history=None, step=0):
     """Skydive loop: screenshot দেখে পরের একটা কাজ ঠিক করে। JSON ফেরত।"""
     prompt = ("তুমি SHA ALI Agent, user-এর browser screen দেখতেছো। User বলছে: " + str(message)[:500] +
       "\nScreenshot দেখে শুধু পরের একটা ধাপ ঠিক করো। শুধু JSON দাও, অন্য কিছু না:\n"
       '{"say":"বাংলায় ছোট করে কি দেখলা/কি করতেছো","done":false,"cmd":{"action":"click","text":"বাটনের লেখা"}}\n'
       "cmd action শুধু: click(text), type(value,enter), scroll(direction up/down,sections), open(url), wait(ms), null। "
-      "কাজ শেষ হলে done:true, cmd:null। Password/OTP/টাকার কাজ হলে cmd:null, done:true, say-তে বলো এটা user নিজে করবে। "
+      "এটা ধাপ "+str(step+1)+"/15। কাজ পুরো শেষ না হলে done:false দিয়ে পরের ধাপ দাও, মাঝপথে থামবে না। Search বললে search box-এ লিখে enter, ফলাফল এলে আবার দেখে সঠিকটায় click। শুধু কাজ পুরো শেষ হলে done:true, cmd:null। Password/OTP/টাকার কাজ হলে cmd:null, done:true, say-তে বলো এটা user নিজে করবে। "
       "Send/Delete/Pay জাতীয় বাটনে click করার আগে done:true দিয়ে user-কে জিজ্ঞেস করো।")
     r = vision_ask(image_data_url, prompt)
     if not r.get("ok"): return r
@@ -378,7 +379,7 @@ def memory_context(n=5):
 # --- Ensemble: সব মস্তিষ্ক একসাথে (parallel), প্রথম ভালো উত্তর জেতে ---
 # আগে একটার পর একটা ডাকায় ৩x60s পর্যন্ত আটকে যেত। এখন: parallel + ছোট timeout,
 # প্রথম উত্তর এলে ছোট grace-এ আরেকটা এলে তবেই judge, না হলে প্রথমটাই ফেরত।
-def ensemble(prompt, total_timeout=6, grace=0, history=None, simple=True):
+def ensemble(prompt, total_timeout=25, grace=0, history=None, simple=True):
     """Fast race: gemini_lite + groq একসাথে, প্রথম সঠিক উত্তরই জেতে।
     Simple chat-এ judge নাই। দুটোই fail হলে তবেই openrouter/gemini fallback।"""
     start=time.time()
@@ -404,12 +405,12 @@ def ensemble(prompt, total_timeout=6, grace=0, history=None, simple=True):
         finally:
             ex.shutdown(wait=False,cancel_futures=True)
         return None
-    FAST=("gemini_lite","groq")
+    FAST=("gemini_lite","groq") if simple else ("gemini","groq")
     if not any(keys_for(p) for p in FAST+("openrouter","gemini")):
         return {"ok":False,"error":"উত্তর পাওয়া গেল না, আবার বলুন"}
-    winner=race(FAST,6)
+    winner=race(FAST,6 if simple else 20)
     if winner is None and time.time()-start<total_timeout:
-        winner=race(("openrouter","gemini"),6)
+        winner=race(("gemini_lite","openrouter"),6 if simple else 20)
     if winner is None:
         return {"ok":False,"error":"দেরি হচ্ছে, আবার বলুন"}
     text=short_answer(winner["text"]) if simple else clean_answer(winner["text"])
@@ -1018,13 +1019,13 @@ function screenIntent(m){return /স্ক্রিন দেখ|screen দে�
 async function runScreenLoop(m,say){const seq=++screenSeq;add(m,'me');
 const wait=add('👁️ স্ক্রিন দেখতেছি...','bot');setState('thinking','● Thinking');
 let lastSay='';
-for(let step=0;step<6;step++){if(seq!==screenSeq||!agentControl){wait.textContent='✋ থামলাম।';return wait.textContent;}
+for(let step=0;step<15;step++){if(seq!==screenSeq||!agentControl){wait.textContent='✋ থামলাম।';return wait.textContent;}
 const shot=await sendExtCommand({action:'screenshot'});
 if(seq!==screenSeq)return '';
 if(!shot||!shot.ok||!shot.image){wait.textContent='⚠️ স্ক্রিন দেখা গেল না: '+((shot&&shot.error)||'extension নাই — PC-তে extension ON করুন');
 browserStep(wait.textContent);if(say)speak(wait.textContent);return wait.textContent;}
 browserStep('👁️ স্ক্রিন দেখলাম: '+(shot.title||shot.url||''));
-let d;try{d=await post('/screen',{image:shot.image,message:m});}catch(e){d=null;}
+let d;try{d=await post('/screen',{image:shot.image,message:m,step:step});}catch(e){d=null;}
 if(seq!==screenSeq)return '';
 if(!d||!d.ok){wait.textContent='⚠️ স্ক্রিন বুঝতে পারলাম না, আবার বলুন ভাই।';if(say)speak(wait.textContent);return wait.textContent;}
 lastSay=d.say||'';wait.textContent=lastSay;if(say&&lastSay)speak(lastSay);
@@ -1268,7 +1269,7 @@ class Handler(BaseHTTPRequestHandler):
             result = transcribe_groq(payload.get("audio", ""))
             return self._send(200, json.dumps(result, ensure_ascii=False))
         if self.path == "/screen":
-            result = screen_plan(str(payload.get("image","")), str(payload.get("message",""))[:500])
+            result = screen_plan(str(payload.get("image","")), str(payload.get("message",""))[:500], step=int(payload.get("step",0) or 0))
             log_event(f"👁️ Screen plan: done={result.get('done')} cmd={result.get('cmd')}")
             return self._send(200, json.dumps(result, ensure_ascii=False))
         if self.path == "/search":
